@@ -364,6 +364,58 @@ def main() -> int:
         evp("q('[data-tab=\"topology\"]').click(); return true;")
         check("desktop: topology renders nodes and table alternative", bool(evp(
             "return qa('.graph-node').length>0&&Boolean(q('.table-alternative table'));")))
+
+        def mouse(type_: str, x: float, y: float, button: str = "none", buttons: int = 0) -> None:
+            page.send("Input.dispatchMouseEvent",
+                      {"type": type_, "x": x, "y": y, "button": button, "buttons": buttons})
+
+        def node_center() -> dict:
+            return evp("const r=q('.graph-node').getBoundingClientRect();"
+                       "return {x:r.x+r.width/2,y:r.y+r.height/2};")
+
+        # Physics layout: node transforms change while the sim runs.
+        before = evp("return q('.graph-node').getAttribute('transform');")
+        time.sleep(0.9)
+        after = evp("return q('.graph-node').getAttribute('transform');")
+        check("topology: physics layout moves nodes", before != after, f"{before} vs {after}")
+        # Pause freezes the layout.
+        evp("q('#topo-pause').click(); return true;")
+        paused_a = evp("return q('.graph-node').getAttribute('transform');")
+        time.sleep(0.6)
+        paused_b = evp("return q('.graph-node').getAttribute('transform');")
+        check("topology: pause stops the layout",
+              paused_a == paused_b and bool(evp("return q('#topology-map').dataset.paused==='true';")),
+              f"{paused_a} vs {paused_b}")
+        evp("q('#topo-pause').click(); return true;")
+        # Dragging a node moves it and does not open the inspector.
+        center = node_center()
+        transform_before = evp("return q('.graph-node').getAttribute('transform');")
+        mouse("mousePressed", center["x"], center["y"], "left", 1)
+        for step in range(1, 6):
+            mouse("mouseMoved", center["x"] + step * 16, center["y"] + step * 10, "left", 1)
+        mouse("mouseReleased", center["x"] + 80, center["y"] + 50, "left", 0)
+        transform_after = evp("return q('.graph-node').getAttribute('transform');")
+        check("topology: drag moves the node", transform_before != transform_after,
+              f"{transform_before} vs {transform_after}")
+        check("topology: drag does not open the inspector", bool(evp(
+            "return panel.selected===null;")))
+        # Hover highlights the node's links and dims the rest.
+        evp("q('.graph-node').dispatchEvent(new MouseEvent('mouseenter')); return true;")
+        check("topology: hover highlights links and dims others", bool(evp(
+            "return qa('.edge.highlight').length>0&&qa('.graph-node.dim').length>0;")))
+        evp("q('.graph-node').dispatchEvent(new MouseEvent('mouseleave')); return true;")
+        # Zoom buttons drive the viewport transform.
+        evp("q('#zoom-in').click(); return true;")
+        check("topology: zoom in updates viewport", bool(evp(
+            "return q('#zoom-level').textContent==='120%'"
+            "&&q('#topo-viewport').getAttribute('transform').includes('scale(1.2');")))
+        evp("q('#zoom-reset').click(); return true;")
+        # Search finds a node and marks it.
+        evp("q('#topo-search').focus(); return true;")
+        page.send("Input.insertText", {"text": "leader"})
+        check("topology: search marks the matching node", bool(evp(
+            "return qa('.graph-node.found').length===1;")))
+        evp("panel.topo.search=''; return true;")
         evp("const n=q('.graph-node'); n.focus(); return true;")
         key("Enter", "Enter", 13)
         check("desktop: topology node opens inspector",
@@ -419,6 +471,11 @@ def main() -> int:
         page.send("Emulation.setTouchEmulationEnabled", {"enabled": False})
         page.send("Emulation.setDeviceMetricsOverride",
                   {"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": False})
+
+        evp("q('[data-tab=\"admin\"]').click(); return true;")
+        check("admin: tab explains the disabled state when tools are off",
+              wait_for(lambda: bool(evp(
+                  "return q('.workspace').textContent.includes('Admin tools are off');"))))
 
         page.send("Emulation.setEmulatedMedia",
                   {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})

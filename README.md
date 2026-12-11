@@ -4,9 +4,9 @@ MeshCoP Console is a Home Assistant App with an administrator-only ingress sideb
 
 ![Fixture topology view](test-evidence/workbench-desktop.png)
 
-## First milestone
+## Modes
 
-The current App runs in fixture mode only. Its synthetic records exercise:
+The App runs in **fixture mode** by default. Its synthetic records exercise:
 
 - Router, child, Matter endpoint, source, and identity-correlation tables.
 - A synchronized SVG topology and accessible table alternative.
@@ -18,10 +18,23 @@ The current App runs in fixture mode only. Its synthetic records exercise:
 
 Fixture mode does not contact a router, Thread network, Matter Server, or Matter fabric.
 
+**Live mode** (`provider_mode: live`) polls read-only providers and correlates them on extended address:
+
+- **mDNS** — browses `_meshcop._udp` and `_trel._udp` for border routers and friendly names.
+- **Matter Server** — topology, border routers, and Thread diagnostics over its WebSocket API.
+- **OTBR** — dataset and diagnostics over the OTBR REST API.
+- **GL.iNet S200** (optional, off by default) — status, neighbor, child, leader, and backbone-router data over its JSON-RPC API.
+
+Every source is independently optional. A source that is absent or unreachable shows as missing in the UI; it never fails the App. Devices that stop reporting move to a stale/offline group instead of disappearing.
+
+The topology is interactive: a physics layout with pause/resume, node dragging, pan and zoom, node search, hover link highlighting with RSSI / LQI / path-cost labels, and role shapes with leader, border-router, and Matter badges.
+
+With `admin_tools` enabled, administrators also get a view-only network dataset panel (credentials masked until explicitly revealed), Thread joiner management, and Matter commissioning actions. Actions ask for confirmation and verify by re-reading state. Dataset editing is not supported.
+
 ## Install as a Home Assistant App
 
 1. Open **Settings → Apps → App store → Repositories**.
-2. Add `https://github.com/ksudo-dev/ha-meshcop-console`.
+2. Add `https://github.com/ksudo-dev/MeshCoP-Console`.
 3. Install and start **MeshCoP Console**.
 4. Open its Web UI or enable its **Thread + Matter** sidebar entry.
 
@@ -32,7 +45,7 @@ The App can be installed, started, stopped, and updated independently. A Home As
 - The App exposes no host port; its UI is served only through Home Assistant ingress.
 - The sidebar is restricted to administrators.
 - The Supervisor token remains in the backend and is never returned to browser code, logs, history, or exports.
-- Network datasets, keys, PSKc values, joiner credentials, passwords, sessions, and tokens are excluded.
+- Network keys, PSKc values, and commissioner credentials are shown only in the on-demand admin panel, masked until revealed. They are never written to snapshots, history, logs, or exports.
 - Exports are redacted, not anonymous. Review them before sharing.
 
 ## Tests

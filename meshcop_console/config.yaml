@@ -1,8 +1,8 @@
 name: MeshCoP Console
-version: 0.3.0
+version: 0.4.0
 slug: meshcop_console
 description: Source-aware Thread and Matter diagnostics with an ingress sidebar workbench
-url: https://github.com/ksudo-dev/ha-meshcop-console
+url: https://github.com/ksudo-dev/MeshCoP-Console
 arch:
   - aarch64
   - amd64
@@ -21,6 +21,24 @@ stage: experimental
 options:
   provider_mode: fixture
   retention: 48
+  mdns_enabled: true
+  matter_server_url: ""
+  otbr_url: ""
+  gl_s200_enabled: false
+  gl_s200_url: ""
+  gl_s200_sid: ""
+  admin_tools: false
+  stale_after_seconds: 900
+  poll_interval_seconds: 30
 schema:
-  provider_mode: list(fixture)
+  provider_mode: list(fixture|live)
   retention: int(2,336)
+  mdns_enabled: bool
+  matter_server_url: str?
+  otbr_url: str?
+  gl_s200_enabled: bool
+  gl_s200_url: str?
+  gl_s200_sid: password?
+  admin_tools: bool
+  stale_after_seconds: int(60,86400)
+  poll_interval_seconds: int(10,3600)

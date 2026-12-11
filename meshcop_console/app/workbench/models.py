@@ -112,3 +112,36 @@ def optional_float(value: Any) -> float | None:
 def clone(value: Any) -> Any:
     return deepcopy(value)
 
+
+def norm_ext(value: Any) -> str | None:
+    """Normalize an IEEE 802.15.4 extended address to lowercase colon hex.
+
+    Accepts colon/dash/plain hex strings and integers. Returns None when the
+    value cannot be read as a 64-bit address. This is the cross-source join
+    key for the whole workbench, so every provider funnels through here.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        if value < 0 or value > 0xFFFFFFFFFFFFFFFF:
+            return None
+        raw = f"{value:016x}"
+    else:
+        text = str(value).strip().lower()
+        for separator in (":", "-", ".", " "):
+            text = text.replace(separator, "")
+        if text.startswith("0x"):
+            text = text[2:]
+        if len(text) != 16 or any(char not in "0123456789abcdef" for char in text):
+            return None
+        raw = text
+    return ":".join(raw[index : index + 2] for index in range(0, 16, 2))
+
+
+def ext_hex(value: Any) -> str | None:
+    """Normalize an extended address to bare lowercase hex (mDNS xa form)."""
+    normalized = norm_ext(value)
+    return normalized.replace(":", "") if normalized else None
+

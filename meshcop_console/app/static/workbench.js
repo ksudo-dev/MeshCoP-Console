@@ -46,6 +46,25 @@ class MeshCoPConsolePanel extends HTMLElement {
     this._statusMessage = "";
     this._exportError = null;
     this._origin = null;
+    this.topo = {
+      positions: new Map(),
+      velocities: new Map(),
+      paused: false,
+      hoverId: null,
+      search: "",
+      transform: { x: 0, y: 0, k: 1 },
+      raf: null,
+      drag: null,
+      pan: null,
+      suppressClickId: null,
+    };
+    this.adminStatus = null;
+    this.adminDataset = null;
+    this.adminJoiners = null;
+    this.adminMessage = "";
+    this.armedAction = null;
+    this.revealed = new Set();
+    this.adminForm = { eui64: "", pskd: "", timeout: 3600, nodeId: "", code: "" };
     this._onKeyDown = (event) => {
       if (event.key === "Escape" && this.selected) {
         event.preventDefault();
@@ -83,11 +102,21 @@ class MeshCoPConsolePanel extends HTMLElement {
     };
     const route = routes[action];
     if (!route) throw new Error(`Unsupported App action: ${action}`);
-    const response = await fetch(route[0], { method: route[1], headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error(`Workbench backend returned HTTP ${response.status}`);
+    return this._api(route[0], route[1]);
+  }
+
+  async _api(path, method = "GET", body = null) {
+    const options = { method, headers: { Accept: "application/json" } };
+    if (body !== null) {
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(path, options);
     const contentType = response.headers.get("content-type") || "";
     if (!contentType.includes("application/json")) throw new Error("Workbench backend returned an unexpected response");
-    return response.json();
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || data.error || `HTTP ${response.status}`);
+    return data;
   }
 
   async _maybeLoad() {
@@ -103,6 +132,7 @@ class MeshCoPConsolePanel extends HTMLElement {
       this.history = history;
       this._statusMessage = this._summarize("Loaded");
       this.render();
+      this._loadAdminStatus();
     } catch (error) {
       this.snapshot = { error: String(error) };
       this.render();
@@ -162,6 +192,58 @@ class MeshCoPConsolePanel extends HTMLElement {
       this.setAttribute("data-export-error", "true");
       this._exportError = `Export failed: ${error?.message || error}. The on-screen snapshot was not changed; try Refresh, then Export again.`;
       this._statusMessage = "Export failed.";
+    }
+    this.render();
+  }
+
+  async _loadAdminStatus() {
+    try {
+      this.adminStatus = await this._api("api/admin/status");
+      if (this.tab === "admin") this.render();
+    } catch {
+      this.adminStatus = { enabled: false, unavailable: true };
+    }
+  }
+
+  async loadDataset() {
+    try {
+      this.adminDataset = await this._api("api/admin/dataset");
+      this.adminMessage = "Credentials loaded from the configured border routers. They are shown only here and are never exported.";
+    } catch (error) {
+      this.adminMessage = `Credential load failed: ${error?.message || error}`;
+    }
+    this.render();
+  }
+
+  async loadJoiners() {
+    try {
+      this.adminJoiners = await this._api("api/admin/joiners?source=gl-s200");
+      this.adminMessage = "";
+    } catch (error) {
+      this.adminMessage = `Joiner list failed: ${error?.message || error}`;
+    }
+    this.render();
+  }
+
+  async adminAction(action, body) {
+    if (this.armedAction !== action) {
+      this.armedAction = action;
+      this.adminMessage = "Confirm the action: press the same button again to execute it.";
+      this.render();
+      return;
+    }
+    this.armedAction = null;
+    try {
+      const path = action.startsWith("joiner") ? "api/admin/joiners" : "api/admin/matter";
+      const result = await this._api(path, "POST", { ...body, confirm: true });
+      this.adminMessage = result.verified
+        ? `${result.action} completed and verified by re-reading the device.`
+        : `${result.action} accepted by the device (${result.detail || "not verified"}).`;
+      if (action.startsWith("joiner")) {
+        this.adminJoiners = await this._api("api/admin/joiners?source=gl-s200");
+      }
+    } catch (error) {
+      this.adminMessage = `Action failed: ${error?.message || error}`;
     }
     this.render();
   }
@@ -284,6 +366,7 @@ class MeshCoPConsolePanel extends HTMLElement {
           ${this.tabButton("inventory", "Inventory")}
           ${this.tabButton("topology", "Topology")}
           ${this.tabButton("history", "History")}
+          ${this.tabButton("admin", "Admin")}
         </nav>
         ${alerts.length ? `<section class="provider-alert" role="status"><strong>${alerts.length} evidence source${alerts.length === 1 ? "" : "s"} need attention.</strong><span>Device state is not inferred from a provider outage. Inspect the source cards below.</span></section>` : ""}
         ${this.filters()}
@@ -292,6 +375,7 @@ class MeshCoPConsolePanel extends HTMLElement {
             ${this.tab === "inventory" ? this.inventory() : ""}
             ${this.tab === "topology" ? this.topology() : ""}
             ${this.tab === "history" ? this.historyView() : ""}
+            ${this.tab === "admin" ? this.adminView() : ""}
           </section>
           ${this.inspector()}
         </div>
@@ -327,6 +411,7 @@ class MeshCoPConsolePanel extends HTMLElement {
         ${this.card("Verified joins", correlations.filter((r) => r.status === "matched").length, `${warnings} stale/partial Thread rows`)}
       </section>
       ${this.sourceStrip()}
+      ${this.stalePanel()}
       <section class="panel"><div class="panelhead"><div><p class="eyebrow">THREAD</p><h2>Router table</h2></div><span>${this.rows("routers").length} records</span></div>${this.routerTable()}</section>
       <section class="panel"><div class="panelhead"><div><p class="eyebrow">THREAD</p><h2>Child table</h2></div><span>Sleepy devices are not judged by quick reachability</span></div>${this.childTable()}</section>
       <section class="panel"><div class="panelhead"><div><p class="eyebrow">MATTER SERVER EVIDENCE</p><h2>Matter endpoints</h2></div><span>Fabric preserved; no second controller</span></div>${this.matterTable()}</section>
@@ -378,26 +463,31 @@ class MeshCoPConsolePanel extends HTMLElement {
 
   topology() {
     const graph = this.graphModel();
-    const width = 1120;
-    const height = 650;
-    const viewWidth = width / this.zoom;
-    const viewHeight = height / this.zoom;
-    const viewX = (width - viewWidth) / 2;
-    const viewY = (height - viewHeight) / 2;
+    this._topoGraph = graph;
+    this._topoSeed(graph);
+    const t = this.topo.transform;
+    const paused = this.topo.paused;
     return `<section class="panel topology-panel">
-      <div class="panelhead"><div><p class="eyebrow">CUSTOM TOPOLOGY</p><h2>Evidence map</h2></div><div class="zoom" aria-label="Map zoom"><button id="zoom-out" aria-label="Zoom out">−</button><output>${Math.round(this.zoom * 100)}%</output><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-reset">Reset</button></div></div>
-      <div class="legend"><span><i class="line strong"></i>Observed good</span><span><i class="line weak"></i>Observed weak</span><span><i class="line inferred"></i>Cross-layer association</span><span><i class="nodekey router"></i>Router</span><span><i class="nodekey child"></i>Child</span><span><i class="nodekey matter"></i>Matter endpoint</span></div>
+      <div class="panelhead"><div><p class="eyebrow">CUSTOM TOPOLOGY</p><h2>Evidence map</h2></div>
+      <div class="topo-tools">
+        <label class="topo-search"><span class="visually-hidden">Find a node</span><input id="topo-search" type="search" placeholder="Find node…" value="${esc(this.topo.search)}"></label>
+        <button id="topo-pause" aria-pressed="${paused}" data-paused="${paused}">${paused ? "Resume layout" : "Pause layout"}</button>
+        <div class="zoom" aria-label="Map zoom"><button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-level">${Math.round(t.k * 100)}%</output><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-reset">Reset</button></div>
+      </div></div>
+      <div class="legend"><span><i class="line strong"></i>Observed good</span><span><i class="line weak"></i>Observed weak</span><span><i class="line inferred"></i>Cross-layer association</span><span><i class="nodekey router"></i>Router</span><span><i class="nodekey child"></i>Child</span><span><i class="nodekey matter"></i>Matter endpoint</span><span>Drag nodes · drag background to pan · scroll to zoom · hover a node for its links</span></div>
       <div class="mapwrap">
-        <svg id="topology-map" viewBox="${viewX} ${viewY} ${viewWidth} ${viewHeight}" role="img" aria-labelledby="map-title map-desc">
+        <svg id="topology-map" viewBox="0 0 1120 650" role="img" aria-labelledby="map-title map-desc" data-paused="${paused}">
           <title id="map-title">Thread and Matter evidence topology</title>
-          <desc id="map-desc">Custom interactive map. Every node and relationship is also available in the synchronized tables.</desc>
+          <desc id="map-desc">Interactive physics map. Drag nodes, pan and zoom. Every node and relationship is also available in the synchronized tables.</desc>
           <defs><filter id="glow"><feGaussianBlur stdDeviation="5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+          <g id="topo-viewport" transform="translate(${t.x} ${t.y}) scale(${t.k})">
           <g class="zones"><rect x="20" y="30" width="1080" height="360" rx="24"/><text x="48" y="66">THREAD MESH · observed provider evidence</text><rect x="20" y="420" width="1080" height="200" rx="24"/><text x="48" y="456">MATTER LAYER · controller evidence</text></g>
           <g class="edges">${graph.edges.map((edge) => this.edgeSvg(edge)).join("")}</g>
           <g class="nodes">${graph.nodes.map((node) => this.nodeSvg(node)).join("")}</g>
+          </g>
         </svg>
       </div>
-      <p class="mapnote">Edges show only reported parent relationships or explicit scoped identity evidence. No guessed mesh links. Select a node for source, direction, timestamps and the next useful check.</p>
+      <p class="mapnote">Edges show reported neighbor, parent, or explicit scoped identity evidence. No guessed mesh links. Hover a node to highlight its connections with RSSI / LQI / path cost; select a node for the full record.</p>
       <details class="table-alternative"><summary>Open topology table alternative</summary>${this.topologyAlternative(graph)}</details>
     </section>`;
   }
@@ -405,67 +495,340 @@ class MeshCoPConsolePanel extends HTMLElement {
   graphModel() {
     const routers = this.snapshot.thread?.routers || [];
     const children = this.snapshot.thread?.children || [];
+    const links = this.snapshot.thread?.links || [];
     const routes = this.snapshot.thread?.routes || [];
     const matter = this.snapshot.matter?.nodes || [];
     const correlations = this.snapshot.correlations || [];
     const nodes = [];
-    const positions = new Map();
-    routers.forEach((row, index) => {
-      const x = 150 + (index * 820) / Math.max(1, routers.length - 1);
-      const node = { ...row, kind: "router", x, y: 125, label: `${row.role} · R${row.router_id}` };
-      nodes.push(node); positions.set(row.id, node);
-    });
-    const childrenByParent = new Map();
-    children.forEach((row) => {
-      const list = childrenByParent.get(row.parent_id) || [];
-      list.push(row); childrenByParent.set(row.parent_id, list);
-    });
-    children.forEach((row) => {
-      const parent = positions.get(row.parent_id);
-      const siblings = childrenByParent.get(row.parent_id) || [row];
-      const index = siblings.indexOf(row);
-      const x = parent ? parent.x + (index - (siblings.length - 1) / 2) * 135 : 540;
-      const node = { ...row, kind: "child", x: Math.max(90, Math.min(1030, x)), y: 305, label: `Child ${row.child_id}${row.sleepy ? " · sleepy" : ""}` };
-      nodes.push(node); positions.set(row.id, node);
-    });
-    matter.forEach((row, index) => {
-      const x = 90 + (index * 940) / Math.max(1, matter.length - 1);
-      const node = { ...row, kind: "matter", x, y: 530, label: `${row.ha_name} · EP${row.endpoint}` };
-      nodes.push(node); positions.set(row.id, node);
-    });
+    const byId = new Map();
+    const addNode = (row, kind, label) => {
+      const node = { ...row, kind, label };
+      nodes.push(node); byId.set(row.id, node);
+      return node;
+    };
+    routers.forEach((row) => addNode(row, "router", row.name || `${row.role} · R${display(row.router_id)}`));
+    children.forEach((row) => addNode(row, "child", row.name || `Child ${row.child_id}${row.sleepy ? " · sleepy" : ""}`));
+    matter.forEach((row) => addNode(row, "matter", `${row.ha_name} · EP${row.endpoint}`));
+    const linkLabel = (parts) => parts.filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
     const edges = [];
+    const seenPairs = new Set();
+    const pushEdge = (from, to, type, label, source, observed_at) => {
+      if (!from || !to || from === to) return;
+      const key = `${from.id}|${to.id}|${type}`;
+      if (seenPairs.has(key)) return;
+      seenPairs.add(key);
+      edges.push({ from, to, type, label, source, observed_at });
+    };
+    links.forEach((link) => {
+      const from = byId.get(link.from_id);
+      const to = byId.get(link.to_id);
+      const weak = (link.lqi !== null && link.lqi !== undefined && link.lqi <= 1) || (link.rssi_last !== null && link.rssi_last !== undefined && link.rssi_last <= -85);
+      pushEdge(from, to, weak ? "weak" : "strong", linkLabel([
+        link.rssi_last !== null && link.rssi_last !== undefined ? `RSSI ${link.rssi_last} dBm` : (link.rssi_mean !== null && link.rssi_mean !== undefined ? `RSSI ${link.rssi_mean} dBm` : null),
+        link.lqi !== null && link.lqi !== undefined ? `LQI ${link.lqi}` : (link.lqi_in !== null && link.lqi_in !== undefined ? `LQI in ${link.lqi_in}` : null),
+        link.lqi_out !== null && link.lqi_out !== undefined ? `out ${link.lqi_out}` : null,
+        link.path_cost !== null && link.path_cost !== undefined ? `cost ${link.path_cost}` : null,
+      ]) || "Reported link", link.source_id, link.observed_at);
+    });
     children.forEach((row) => {
-      if (positions.has(row.parent_id)) edges.push({ from: positions.get(row.parent_id), to: positions.get(row.id), type: row.link_quality_in <= 1 ? "weak" : "strong", label: `LQI ${display(row.link_quality_in)} · ${display(row.rssi_last, " dBm")}`, source: row.source_id, observed_at: row.observed_at });
+      const child = byId.get(row.id);
+      const parent = byId.get(row.parent_id);
+      pushEdge(parent, child, row.link_quality_in <= 1 ? "weak" : "strong", linkLabel([`LQI ${display(row.link_quality_in)}`, row.rssi_last !== null && row.rssi_last !== undefined ? `${row.rssi_last} dBm` : null]), row.source_id, row.observed_at);
     });
     routes.forEach((row) => {
-      if (!positions.has(row.from_id) || !positions.has(row.to_id)) return;
-      edges.push({ from: positions.get(row.from_id), to: positions.get(row.to_id), type: row.link_quality_in <= 1 ? "weak" : "strong", label: `LQI ${display(row.link_quality_in)} · ${display(row.rssi_last, " dBm")}`, source: row.source_id, observed_at: row.observed_at });
+      pushEdge(byId.get(row.from_id), byId.get(row.to_id), row.link_quality_in <= 1 ? "weak" : "strong", `LQI ${display(row.link_quality_in)}`, row.source_id, row.observed_at);
     });
     correlations.filter((row) => row.status === "matched").forEach((row) => {
-      if (positions.has(row.thread_id) && positions.has(row.matter_id)) edges.push({ from: positions.get(row.thread_id), to: positions.get(row.matter_id), type: "inferred", label: "Scoped identity match", source: "cross-layer", observed_at: this.snapshot.observed_at });
+      pushEdge(byId.get(row.thread_id), byId.get(row.matter_id), "inferred", "Scoped identity match", "cross-layer", this.snapshot.observed_at);
     });
     matter.filter((row) => row.bridge_parent_node_id).forEach((row) => {
       const parent = matter.find((candidate) => candidate.node_id === row.bridge_parent_node_id && candidate.endpoint === 0);
-      if (parent && positions.has(parent.id)) edges.push({ from: positions.get(parent.id), to: positions.get(row.id), type: "bridge", label: "Bridge endpoint", source: row.source_id, observed_at: row.observed_at });
+      if (parent) pushEdge(byId.get(parent.id), byId.get(row.id), "bridge", "Bridge endpoint", row.source_id, row.observed_at);
     });
     return { nodes, edges };
+  }
+
+  _topoSeed(graph) {
+    const center = { x: 560, y: 300 };
+    const known = new Set(graph.nodes.map((node) => node.id));
+    for (const id of [...this.topo.positions.keys()]) {
+      if (!known.has(id)) { this.topo.positions.delete(id); this.topo.velocities.delete(id); }
+    }
+    graph.nodes.forEach((node, index) => {
+      if (!this.topo.positions.has(node.id)) {
+        const angle = (index / Math.max(1, graph.nodes.length)) * Math.PI * 2;
+        const ring = node.kind === "matter" ? 230 : 165;
+        this.topo.positions.set(node.id, {
+          x: center.x + Math.cos(angle) * ring * 1.35,
+          y: center.y + Math.sin(angle) * ring,
+        });
+        this.topo.velocities.set(node.id, { x: 0, y: 0 });
+      }
+      const position = this.topo.positions.get(node.id);
+      node.x = position.x;
+      node.y = position.y;
+    });
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches && !this.topo._motionChecked) {
+      this.topo.paused = true;
+    }
+    this.topo._motionChecked = true;
+  }
+
+  _topoStart() {
+    if (this.topo.raf !== null || this.topo.paused) return;
+    const step = () => {
+      this.topo.raf = null;
+      const svg = this.shadowRoot.getElementById("topology-map");
+      if (!svg || !svg.isConnected || this.tab !== "topology" || this.topo.paused) return;
+      this._topoTick();
+      this.topo.raf = requestAnimationFrame(step);
+    };
+    this.topo.raf = requestAnimationFrame(step);
+  }
+
+  _topoTick() {
+    const graph = this._topoGraph;
+    if (!graph) return;
+    const positions = this.topo.positions;
+    const velocities = this.topo.velocities;
+    const nodes = graph.nodes;
+    const center = { x: 560, y: 300 };
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      const pa = positions.get(a.id);
+      const va = velocities.get(a.id);
+      if (!pa || !va) continue;
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        const pb = positions.get(b.id);
+        const vb = velocities.get(b.id);
+        if (!pb || !vb) continue;
+        let dx = pa.x - pb.x;
+        let dy = pa.y - pb.y;
+        let distanceSq = dx * dx + dy * dy;
+        if (distanceSq < 1) { dx = (i - j) || 1; dy = 1; distanceSq = 2; }
+        const force = Math.min(2600 / distanceSq, 1.6);
+        const distance = Math.sqrt(distanceSq);
+        const fx = (dx / distance) * force;
+        const fy = (dy / distance) * force;
+        va.x += fx; va.y += fy;
+        vb.x -= fx; vb.y -= fy;
+      }
+      va.x += (center.x - pa.x) * 0.0016;
+      va.y += (center.y - pa.y) * 0.0016;
+    }
+    graph.edges.forEach((edge) => {
+      const pa = positions.get(edge.from.id);
+      const pb = positions.get(edge.to.id);
+      const va = velocities.get(edge.from.id);
+      const vb = velocities.get(edge.to.id);
+      if (!pa || !pb || !va || !vb) return;
+      const rest = edge.type === "inferred" || edge.type === "bridge" ? 230 : 165;
+      const dx = pb.x - pa.x;
+      const dy = pb.y - pa.y;
+      const distance = Math.max(24, Math.hypot(dx, dy));
+      const force = (distance - rest) * 0.012;
+      const fx = (dx / distance) * force;
+      const fy = (dy / distance) * force;
+      va.x += fx; va.y += fy;
+      vb.x -= fx; vb.y -= fy;
+    });
+    nodes.forEach((node) => {
+      const position = positions.get(node.id);
+      const velocity = velocities.get(node.id);
+      if (!position || !velocity) return;
+      if (this.topo.drag?.id !== node.id) {
+        velocity.x *= 0.86;
+        velocity.y *= 0.86;
+        position.x += velocity.x;
+        position.y += velocity.y;
+      }
+      node.x = position.x;
+      node.y = position.y;
+      const element = this.shadowRoot.querySelector(`.graph-node[data-id="${CSS.escape(node.id)}"]`);
+      if (element) element.setAttribute("transform", `translate(${position.x} ${position.y})`);
+    });
+    graph.edges.forEach((edge, index) => {
+      const element = this.shadowRoot.querySelectorAll(".edge")[index];
+      if (!element) return;
+      const line = element.querySelector("line");
+      const labelGroup = element.querySelector(".edge-label");
+      if (line) { line.setAttribute("x1", edge.from.x); line.setAttribute("y1", edge.from.y); line.setAttribute("x2", edge.to.x); line.setAttribute("y2", edge.to.y); }
+      if (labelGroup) labelGroup.setAttribute("transform", `translate(${(edge.from.x + edge.to.x) / 2} ${(edge.from.y + edge.to.y) / 2})`);
+    });
+  }
+
+  _topoPoint(event) {
+    const svg = this.shadowRoot.getElementById("topology-map");
+    const viewport = this.shadowRoot.getElementById("topo-viewport");
+    if (!svg || !viewport) return null;
+    const point = svg.createSVGPoint();
+    point.x = event.clientX;
+    point.y = event.clientY;
+    const ctm = viewport.getCTM();
+    if (!ctm) return null;
+    return point.matrixTransform(ctm.inverse());
+  }
+
+  _topoApplyTransform() {
+    const viewport = this.shadowRoot.getElementById("topo-viewport");
+    const t = this.topo.transform;
+    if (viewport) viewport.setAttribute("transform", `translate(${t.x} ${t.y}) scale(${t.k})`);
+    const output = this.shadowRoot.getElementById("zoom-level");
+    if (output) output.textContent = `${Math.round(t.k * 100)}%`;
+  }
+
+  _topoHighlight(nodeId) {
+    this.topo.hoverId = nodeId;
+    const graph = this._topoGraph;
+    if (!graph) return;
+    const neighbors = new Set();
+    if (nodeId) {
+      neighbors.add(nodeId);
+      graph.edges.forEach((edge) => {
+        if (edge.from.id === nodeId) neighbors.add(edge.to.id);
+        if (edge.to.id === nodeId) neighbors.add(edge.from.id);
+      });
+    }
+    const active = nodeId || this.selected?.id;
+    this.shadowRoot.querySelectorAll(".graph-node").forEach((element) => {
+      const id = element.dataset.id;
+      element.classList.toggle("dim", Boolean(nodeId) && !neighbors.has(id));
+    });
+    this.shadowRoot.querySelectorAll(".edge").forEach((element, index) => {
+      const edge = graph.edges[index];
+      const incident = Boolean(active) && (edge.from.id === active || edge.to.id === active);
+      element.classList.toggle("dim", Boolean(nodeId) && !incident);
+      element.classList.toggle("highlight", incident);
+    });
+  }
+
+  _topoBind(svg) {
+    const graph = this._topoGraph;
+    if (!svg || !graph) return;
+    svg.addEventListener("pointerdown", (event) => {
+      const nodeElement = event.target.closest?.(".graph-node");
+      const point = this._topoPoint(event);
+      if (!point) return;
+      if (nodeElement) {
+        const id = nodeElement.dataset.id;
+        const position = this.topo.positions.get(id);
+        if (!position) return;
+        this.topo.drag = { id, dx: position.x - point.x, dy: position.y - point.y, moved: false, sx: point.x, sy: point.y };
+        svg.setPointerCapture?.(event.pointerId);
+      } else {
+        this.topo.pan = { sx: event.clientX, sy: event.clientY, tx: this.topo.transform.x, ty: this.topo.transform.y, moved: false };
+      }
+    });
+    svg.addEventListener("pointermove", (event) => {
+      if (this.topo.drag) {
+        const point = this._topoPoint(event);
+        if (!point) return;
+        const drag = this.topo.drag;
+        if (Math.hypot(point.x - drag.sx, point.y - drag.sy) > 0.35) drag.moved = true;
+        const position = this.topo.positions.get(drag.id);
+        if (position) {
+          position.x = point.x + drag.dx;
+          position.y = point.y + drag.dy;
+          const node = graph.nodes.find((candidate) => candidate.id === drag.id);
+          if (node) { node.x = position.x; node.y = position.y; }
+          if (this.topo.paused) this._topoTick();
+        }
+        return;
+      }
+      if (this.topo.pan) {
+        const pan = this.topo.pan;
+        this.topo.transform.x = pan.tx + (event.clientX - pan.sx);
+        this.topo.transform.y = pan.ty + (event.clientY - pan.sy);
+        this._topoApplyTransform();
+      }
+    });
+    const endPointer = (event) => {
+      if (this.topo.drag) {
+        if (this.topo.drag.moved) this.topo.suppressClickId = this.topo.drag.id;
+        this.topo.drag = null;
+      }
+      this.topo.pan = null;
+    };
+    svg.addEventListener("pointerup", endPointer);
+    svg.addEventListener("pointercancel", endPointer);
+    svg.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const factor = event.deltaY < 0 ? 1.1 : 0.9;
+      this.topo.transform.k = Math.max(0.3, Math.min(3, this.topo.transform.k * factor));
+      this._topoApplyTransform();
+    }, { passive: false });
+    svg.querySelectorAll(".graph-node").forEach((element) => {
+      element.addEventListener("mouseenter", () => this._topoHighlight(element.dataset.id));
+      element.addEventListener("mouseleave", () => this._topoHighlight(null));
+      element.addEventListener("focus", () => this._topoHighlight(element.dataset.id));
+      element.addEventListener("blur", () => this._topoHighlight(null));
+    });
   }
 
   edgeSvg(edge) {
     const midX = (edge.from.x + edge.to.x) / 2;
     const midY = (edge.from.y + edge.to.y) / 2;
-    return `<g class="edge ${edge.type}"><line x1="${edge.from.x}" y1="${edge.from.y}" x2="${edge.to.x}" y2="${edge.to.y}"/><rect x="${midX - 64}" y="${midY - 12}" width="128" height="24" rx="12"/><text x="${midX}" y="${midY + 4}">${esc(edge.label)}</text></g>`;
+    return `<g class="edge ${edge.type}"><line x1="${edge.from.x}" y1="${edge.from.y}" x2="${edge.to.x}" y2="${edge.to.y}"/><g class="edge-label" transform="translate(${midX} ${midY})"><rect x="-72" y="-12" width="144" height="24" rx="12"/><text y="4">${esc(edge.label)}</text></g></g>`;
   }
 
   nodeSvg(node) {
     const selected = this.selected?.id === node.id;
     const state = node.status || (node.available === false ? "offline" : "ok");
-    const icon = node.kind === "router" ? "R" : node.kind === "child" ? (node.sleepy ? "Z" : "C") : "M";
-    return `<g class="graph-node ${node.kind} ${esc(state)} ${selected ? "selected" : ""}" transform="translate(${node.x} ${node.y})" tabindex="0" role="button" aria-label="${esc(node.label)}, ${esc(statusLabel(state))}" data-kind="${node.kind}" data-id="${esc(node.id)}"><circle r="34"/><text class="icon" y="7">${icon}</text><text class="label" y="57">${esc(node.label)}</text><text class="metric" y="76">${esc(node.kind === "matter" ? statusLabel(state) : `LQI ${display(node.link_quality_in)}`)}</text></g>`;
+    const isRouter = node.kind === "router";
+    const isBR = isRouter && node.is_border_router;
+    const isLeader = isRouter && node.role === "leader";
+    const icon = isRouter ? "R" : node.kind === "child" ? (node.sleepy ? "Z" : "C") : "M";
+    const shape = isBR
+      ? `<polygon points="0,-30 26,-10 16,24 -16,24 -26,-10"/>`
+      : isRouter
+        ? `<rect x="-27" y="-27" width="54" height="54" rx="12"/>`
+        : node.kind === "child"
+          ? `<circle r="24"/>`
+          : `<rect x="-26" y="-26" width="52" height="52" rx="14"/>`;
+    const badges = [
+      isLeader ? `<g class="node-badge leader-badge" transform="translate(24 -24)"><circle r="10"/><text y="3.5">L</text></g>` : "",
+      isBR ? `<g class="node-badge br-badge" transform="translate(-24 -24)"><circle r="10"/><text y="3.5">BR</text></g>` : "",
+      node.kind === "matter" ? `<g class="node-badge matter-badge" transform="translate(24 -24)"><circle r="10"/><text y="3.5">M</text></g>` : "",
+    ].join("");
+    return `<g class="graph-node ${node.kind} ${esc(state)} ${selected ? "selected" : ""}" transform="translate(${node.x} ${node.y})" tabindex="0" role="button" aria-label="${esc(node.label)}, ${esc(statusLabel(state))}" data-kind="${node.kind}" data-id="${esc(node.id)}">${shape}<text class="icon" y="7">${icon}</text>${badges}<text class="label" y="52">${esc(node.label)}</text><text class="metric" y="69">${esc(node.kind === "matter" ? statusLabel(state) : node.ext_address ? node.ext_address : "")}</text></g>`;
   }
 
   topologyAlternative(graph) {
     return `<div class="tablewrap"><table><thead><tr><th>From</th><th>To</th><th>Evidence type</th><th>Metric</th><th>Source</th><th>Observed</th></tr></thead><tbody>${graph.edges.map((edge) => `<tr><td>${esc(edge.from.label)}</td><td>${esc(edge.to.label)}</td><td>${esc(edge.type)}</td><td>${esc(edge.label)}</td><td>${esc(edge.source)}</td><td>${esc(edge.observed_at)}</td></tr>`).join("") || this.emptyRow(6)}</tbody></table></div>`;
+  }
+
+  stalePanel() {
+    const stale = this.snapshot.thread?.stale_devices || [];
+    if (!stale.length) return "";
+    return `<section class="panel"><div class="panelhead"><div><p class="eyebrow">STALE / OFFLINE</p><h2>Not currently reporting</h2></div><span>${stale.length} device${stale.length === 1 ? "" : "s"} kept from earlier evidence — never silently dropped</span></div><div class="tablewrap"><table><thead><tr><th>Device</th><th>Role</th><th>State</th><th>Last seen</th><th>Age</th><th>Sources</th></tr></thead><tbody>${stale.map((r) => `<tr tabindex="0" data-kind="${r.child_id !== null && r.child_id !== undefined ? "child" : "router"}" data-id="${esc(r.id)}"><td>${esc(r.name || r.id)}</td><td>${this.badge(r.role || "unknown")}</td><td>${this.badge(r.status)}</td><td>${esc(display(r.last_seen_at || r.observed_at))}</td><td>${esc(display(r.age_seconds, " s"))}</td><td>${esc((r.sources || []).join(", "))}</td></tr>`).join("")}</tbody></table></div></section>`;
+  }
+
+  adminView() {
+    const status = this.adminStatus;
+    if (!status) return `<section class="panel"><div class="panelhead"><div><p class="eyebrow">ADMIN TOOLS</p><h2>Checking availability…</h2></div></div><p class="mapnote">Admin tools are checked against the App backend.</p></section>`;
+    if (!status.enabled) return `<section class="panel"><div class="panelhead"><div><p class="eyebrow">ADMIN TOOLS</p><h2>Admin tools are off</h2></div></div><p class="mapnote">Credential viewing and commissioning are disabled. Enable the <code>admin_tools</code> option in the App configuration to use them. Dataset editing is not part of this release: credentials are view-only.</p></section>`;
+    const datasetSources = this.adminDataset?.sources || [];
+    const credentialFields = ["network_key", "pskc", "commissioner_credential"];
+    const fieldLabels = { network_name: "Network name", channel: "Channel", pan_id: "PAN ID", ext_pan_id: "Extended PAN ID", network_key: "Network key", pskc: "PSKc", commissioner_credential: "Commissioner credential", mesh_local_prefix: "Mesh-local prefix", active_timestamp: "Active timestamp" };
+    return `
+      ${this.adminMessage ? `<section class="provider-alert" role="status"><span>${esc(this.adminMessage)}</span></section>` : ""}
+      <section class="panel"><div class="panelhead"><div><p class="eyebrow">CREDENTIALS</p><h2>Network dataset (view only)</h2></div><button id="admin-load-dataset" class="secondary">Load credentials</button></div>
+      ${datasetSources.length ? datasetSources.map((source) => `<div class="admin-source"><h3>${esc(source.source_id)} ${this.badge(source.status)}</h3>${source.dataset ? `<dl class="admin-dl">${Object.entries(source.dataset).map(([key, value]) => {
+        const secret = credentialFields.includes(key);
+        const revealKey = `${source.source_id}:${key}`;
+        const shown = !secret || this.revealed.has(revealKey);
+        return `<div><dt>${esc(fieldLabels[key] || key)}</dt><dd><code>${esc(shown ? value : "••••••••••••")}</code>${secret ? `<button class="mini" data-reveal="${esc(revealKey)}">${this.revealed.has(revealKey) ? "Hide" : "Reveal"}</button>` : ""}</dd></div>`;
+      }).join("")}</dl>` : `<p class="mapnote">${esc(source.detail || "No dataset returned.")}</p>`}</div>`).join("") : `<p class="mapnote">Credentials are fetched on demand from the border router and shown only in this panel. They are never stored, exported, or logged.</p>`}
+      </section>
+      ${status.joiner_sources?.length ? `<section class="panel"><div class="panelhead"><div><p class="eyebrow">THREAD COMMISSIONING</p><h2>Joiners (GL-S200)</h2></div><button id="admin-load-joiners" class="secondary">Load joiners</button></div>
+        ${this.adminJoiners ? `<div class="tablewrap"><table><thead><tr><th>EUI-64</th><th>PSKd</th><th>Status</th><th>Timeout</th><th></th></tr></thead><tbody>${this.adminJoiners.joiners.map((j) => `<tr><td><code>${esc(j.eui64)}</code></td><td>${esc(j.pskd || "—")}</td><td>${esc(display(j.status))}</td><td>${esc(display(j.timeout, " s"))}</td><td><button class="mini danger" data-joiner-remove="${esc(j.eui64)}">${this.armedAction === `joiner-remove:${j.eui64}` ? "Confirm remove" : "Remove"}</button></td></tr>`).join("") || this.emptyRow(5)}</tbody></table></div>` : `<p class="mapnote">Load the joiner list from the border router.</p>`}
+        <div class="admin-form"><label><span>EUI-64</span><input id="joiner-eui64" placeholder="02:aa:…" value="${esc(this.adminForm.eui64)}"></label><label><span>PSKd</span><input id="joiner-pskd" type="password" autocomplete="off" value="${esc(this.adminForm.pskd)}"></label><label><span>Timeout (s)</span><input id="joiner-timeout" type="number" value="${esc(this.adminForm.timeout)}" min="60" max="86400"></label><button id="joiner-add" class="primary">${this.armedAction === "joiner-add" ? "Confirm add joiner" : "Add joiner"}</button></div>
+      </section>` : ""}
+      ${status.matter_commissioning ? `<section class="panel"><div class="panelhead"><div><p class="eyebrow">MATTER COMMISSIONING</p><h2>Matter Server</h2></div></div>
+        <div class="admin-form"><label><span>Node ID</span><input id="matter-node-id" type="number" min="1" value="${esc(this.adminForm.nodeId)}"></label><button id="matter-open-window" class="secondary">${this.armedAction === "matter-open" ? "Confirm open window" : "Open commissioning window"}</button></div>
+        <div class="admin-form"><label><span>Setup code</span><input id="matter-code" inputmode="numeric" autocomplete="off" placeholder="MT:… or 11-digit code" value="${esc(this.adminForm.code)}"></label><button id="matter-commission" class="primary">${this.armedAction === "matter-commission" ? "Confirm commission" : "Commission with code"}</button></div>
+      </section>` : ""}`;
   }
 
   historyView() {
@@ -496,13 +859,72 @@ class MeshCoPConsolePanel extends HTMLElement {
     this.shadowRoot.getElementById("refresh")?.addEventListener("click", () => this.refreshEvidence());
     this.shadowRoot.getElementById("export")?.addEventListener("click", () => this.exportData());
     this.shadowRoot.getElementById("inspector-close")?.addEventListener("click", () => this.closeInspector());
-    this.shadowRoot.getElementById("zoom-in")?.addEventListener("click", () => { this.zoom = Math.min(1.75, this.zoom + 0.25); this.render(); });
-    this.shadowRoot.getElementById("zoom-out")?.addEventListener("click", () => { this.zoom = Math.max(0.75, this.zoom - 0.25); this.render(); });
-    this.shadowRoot.getElementById("zoom-reset")?.addEventListener("click", () => { this.zoom = 1; this.render(); });
+    this.shadowRoot.getElementById("zoom-in")?.addEventListener("click", () => { this.topo.transform.k = Math.min(3, this.topo.transform.k * 1.2); this._topoApplyTransform(); });
+    this.shadowRoot.getElementById("zoom-out")?.addEventListener("click", () => { this.topo.transform.k = Math.max(0.3, this.topo.transform.k / 1.2); this._topoApplyTransform(); });
+    this.shadowRoot.getElementById("zoom-reset")?.addEventListener("click", () => { this.topo.transform = { x: 0, y: 0, k: 1 }; this._topoApplyTransform(); });
+    this.shadowRoot.getElementById("topo-pause")?.addEventListener("click", () => {
+      this.topo.paused = !this.topo.paused;
+      const button = this.shadowRoot.getElementById("topo-pause");
+      if (button) { button.textContent = this.topo.paused ? "Resume layout" : "Pause layout"; button.setAttribute("aria-pressed", String(this.topo.paused)); button.dataset.paused = String(this.topo.paused); }
+      const svg = this.shadowRoot.getElementById("topology-map");
+      if (svg) svg.dataset.paused = String(this.topo.paused);
+      if (!this.topo.paused) this._topoStart();
+    });
+    this.shadowRoot.getElementById("topo-search")?.addEventListener("input", (event) => {
+      this.topo.search = event.target.value;
+      const query = this.topo.search.trim().toLowerCase();
+      const graph = this._topoGraph;
+      this.shadowRoot.querySelectorAll(".graph-node").forEach((element) => element.classList.remove("found"));
+      if (!query || !graph) return;
+      const match = graph.nodes.find((node) => node.label.toLowerCase().includes(query) || node.id.toLowerCase().includes(query) || String(node.ext_address || "").toLowerCase().includes(query));
+      if (match) {
+        const element = this.shadowRoot.querySelector(`.graph-node[data-id="${CSS.escape(match.id)}"]`);
+        if (element) element.classList.add("found");
+        const position = this.topo.positions.get(match.id);
+        if (position) {
+          this.topo.transform.x = 560 - position.x * this.topo.transform.k;
+          this.topo.transform.y = 325 - position.y * this.topo.transform.k;
+          this._topoApplyTransform();
+        }
+      }
+    });
+    const topoSvg = this.shadowRoot.getElementById("topology-map");
+    if (topoSvg && this.tab === "topology") {
+      this._topoBind(topoSvg);
+      this._topoHighlight(null);
+      this._topoStart();
+    }
+    this.shadowRoot.getElementById("admin-load-dataset")?.addEventListener("click", () => this.loadDataset());
+    this.shadowRoot.getElementById("admin-load-joiners")?.addEventListener("click", () => this.loadJoiners());
+    this.shadowRoot.querySelectorAll("[data-reveal]").forEach((button) => button.addEventListener("click", () => {
+      const key = button.dataset.reveal;
+      if (this.revealed.has(key)) this.revealed.delete(key); else this.revealed.add(key);
+      this.render();
+    }));
+    this.shadowRoot.querySelectorAll("[data-joiner-remove]").forEach((button) => button.addEventListener("click", () => {
+      const eui64 = button.dataset.joinerRemove;
+      this.adminAction(`joiner-remove:${eui64}`, { action: "remove", source_id: "gl-s200", eui64 });
+    }));
+    const formBindings = [["joiner-eui64", "eui64"], ["joiner-pskd", "pskd"], ["joiner-timeout", "timeout"], ["matter-node-id", "nodeId"], ["matter-code", "code"]];
+    formBindings.forEach(([id, key]) => {
+      this.shadowRoot.getElementById(id)?.addEventListener("input", (event) => { this.adminForm[key] = event.target.value; });
+    });
+    this.shadowRoot.getElementById("joiner-add")?.addEventListener("click", () => {
+      this.adminAction("joiner-add", { action: "add", source_id: "gl-s200", eui64: this.adminForm.eui64, pskd: this.adminForm.pskd, timeout: Number(this.adminForm.timeout || 3600) });
+    });
+    this.shadowRoot.getElementById("matter-open-window")?.addEventListener("click", () => {
+      this.adminAction("matter-open", { action: "open_window", node_id: Number(this.adminForm.nodeId || 0), timeout: 300 });
+    });
+    this.shadowRoot.getElementById("matter-commission")?.addEventListener("click", () => {
+      this.adminAction("matter-commission", { action: "commission_with_code", code: this.adminForm.code });
+    });
     this.shadowRoot.querySelectorAll("[data-sort-table]").forEach((button) => button.addEventListener("click", () => this.setSort(button.dataset.sortTable, button.dataset.sortKey)));
     this.shadowRoot.querySelectorAll("[data-kind][data-id]").forEach((row) => {
       const choose = () => this.select(row.dataset.kind, row.dataset.id);
-      row.addEventListener("click", choose);
+      row.addEventListener("click", () => {
+        if (this.topo.suppressClickId === row.dataset.id) { this.topo.suppressClickId = null; return; }
+        choose();
+      });
       row.addEventListener("keydown", (event) => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); choose(); } });
     });
   }
@@ -570,6 +992,35 @@ class MeshCoPConsolePanel extends HTMLElement {
       .graph-node { cursor:pointer; } .graph-node circle { fill:#182942; stroke-width:3; stroke:var(--blue); } .graph-node.child circle { stroke:var(--cyan); } .graph-node.matter circle { stroke:var(--violet); } .graph-node.offline circle { stroke:var(--red); } .graph-node.selected circle { stroke:#fff; stroke-width:5; filter:url(#glow); }
       .graph-node .icon { fill:#fff; text-anchor:middle; font-size:19px; font-weight:900; } .graph-node .label { fill:#f3f6fb; text-anchor:middle; font-size:11px; font-weight:700; } .graph-node .metric { fill:#93a5bf; text-anchor:middle; font-size:9px; }
       .mapnote { color:var(--muted); padding:12px 16px; font-size:.72rem; line-height:1.5; }
+      .topo-tools { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+      .topo-search input { min-width:170px; }
+      #topology-map { touch-action:none; }
+      #topology-map:active { cursor:grabbing; }
+      .edge .edge-label { opacity:0; transition:opacity .15s; pointer-events:none; }
+      .edge.highlight .edge-label { opacity:1; }
+      .edge.highlight line { stroke-width:5; }
+      .edge.dim { opacity:.12; }
+      .graph-node { transition:opacity .15s; }
+      .graph-node.dim { opacity:.22; }
+      .graph-node.found circle,.graph-node.found rect,.graph-node.found polygon { stroke:#fff; stroke-width:5; filter:url(#glow); }
+      .graph-node polygon { fill:#182942; stroke-width:3; stroke:var(--blue); }
+      .graph-node rect { fill:#182942; stroke-width:3; stroke:var(--blue); }
+      .graph-node.child rect { stroke:var(--cyan); }
+      .graph-node.matter rect { stroke:var(--violet); }
+      .node-badge circle { fill:#0c1727; stroke-width:2; }
+      .node-badge text { fill:#fff; text-anchor:middle; font-size:8px; font-weight:900; }
+      .node-badge.leader-badge circle { stroke:var(--amber); fill:#3a2c10; }
+      .node-badge.br-badge circle { stroke:var(--cyan); }
+      .node-badge.matter-badge circle { stroke:var(--violet); }
+      .admin-source { padding:12px 16px; border-top:1px solid var(--line); }
+      .admin-source h3 { margin:0 0 8px; font-size:.85rem; display:flex; gap:8px; align-items:center; }
+      .admin-dl div { display:grid; grid-template-columns:200px 1fr; gap:10px; padding:6px 0; border-bottom:1px solid rgba(43,57,81,.5); }
+      .admin-dl dt { color:var(--muted); font-size:.7rem; text-transform:uppercase; }
+      .admin-dl dd { margin:0; font-size:.78rem; display:flex; gap:8px; align-items:center; overflow-wrap:anywhere; }
+      .admin-form { display:flex; gap:10px; flex-wrap:wrap; align-items:end; padding:12px 16px; border-top:1px solid var(--line); }
+      .admin-form label { display:flex; flex-direction:column; gap:5px; color:var(--muted); font-size:.72rem; flex:1 1 150px; }
+      button.mini { padding:3px 8px; font-size:.65rem; border-radius:7px; }
+      button.mini.danger { border-color:#8f3b4a; color:#fecdd3; }
       .table-alternative { border-top:1px solid var(--line); } summary { cursor:pointer; padding:12px 16px; color:#cbd7e8; font-size:.78rem; }
       .timeline { padding:18px; } .incident { display:grid; grid-template-columns:18px 1fr; gap:10px; position:relative; padding-bottom:22px; } .incident:before { content:""; position:absolute; left:6px; top:14px; bottom:0; width:2px; background:var(--line); } .incident:last-child:before { display:none; } .timeline-mark { width:14px; height:14px; border-radius:50%; background:var(--amber); z-index:1; } .incident.error .timeline-mark { background:var(--red); } .incident-head { display:flex; gap:10px; align-items:center; } .incident p { color:#c7d2e3; margin:6px 0; } .incident small { font-size:.68rem; }
       .empty-state { padding:22px; text-align:center; color:var(--muted); } .empty-state strong { color:var(--ink); } .empty-state p { margin-top:8px; }

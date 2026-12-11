@@ -20,6 +20,9 @@ ROUTER_FIELDS = {
     "link_margin",
     "age",
     "allocated",
+    "name",
+    "is_border_router",
+    "version",
 }
 
 CHILD_FIELDS = {
@@ -36,6 +39,8 @@ CHILD_FIELDS = {
     "rssi_mean",
     "rssi_last",
     "link_margin",
+    "name",
+    "is_border_router",
 }
 
 CAPABILITY_FIELDS = {
@@ -79,6 +84,9 @@ def _normalize_router(value: Any, source_id: str, observed_at: str) -> dict[str,
         "link_margin": optional_float(safe.get("link_margin")),
         "age": optional_int(safe.get("age")),
         "allocated": safe.get("allocated"),
+        "name": safe.get("name"),
+        "is_border_router": bool(safe.get("is_border_router")),
+        "version": safe.get("version"),
         "source_id": source_id,
         "observed_at": observed_at,
         "status": "ok",
@@ -112,6 +120,8 @@ def _normalize_child(value: Any, source_id: str, observed_at: str) -> dict[str, 
         "rssi_mean": optional_float(safe.get("rssi_mean")),
         "rssi_last": optional_float(safe.get("rssi_last")),
         "link_margin": optional_float(safe.get("link_margin")),
+        "name": safe.get("name"),
+        "is_border_router": bool(safe.get("is_border_router")),
         "source_id": source_id,
         "observed_at": observed_at,
         "status": "ok",

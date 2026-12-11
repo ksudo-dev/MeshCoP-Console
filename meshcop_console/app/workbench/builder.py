@@ -41,29 +41,32 @@ def build_live_snapshot(
     thread_fragments: list[dict[str, Any]],
     matter: dict[str, Any],
     snapshot_id: str,
+    *,
+    stale_after_seconds: int = 900,
+    previous_devices: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Combine owned provider projections without inventing cross-source facts."""
-    sources = [fragment["source"] for fragment in thread_fragments]
-    sources.append(matter["source"])
-    networks = [fragment.get("network", {}) for fragment in thread_fragments]
-    networks = [network for network in networks if network]
-    routers = [row for fragment in thread_fragments for row in fragment.get("routers", [])]
-    children = [row for fragment in thread_fragments for row in fragment.get("children", [])]
-    routes = [row for fragment in thread_fragments for row in fragment.get("routes", [])]
-    thread_devices = []
-    for row in routers + children:
-        network_id = row.get("network_id")
-        if network_id is None:
-            source_network = next(
-                (
-                    network
-                    for network in networks
-                    if network.get("source_id") == row.get("source_id")
-                ),
-                {},
-            )
-            network_id = source_network.get("id")
-        thread_devices.append({**row, "network_id": network_id})
+    """Merge live provider fragments on extended address.
+
+    Cross-source identity is the extended address; names from mDNS win over
+    vendor labels. Devices that vanish or report offline move to the stale
+    grouping instead of disappearing.
+    """
+    from .correlate import merge_fragments
+
+    merged = merge_fragments(
+        thread_fragments,
+        stale_after_seconds=stale_after_seconds,
+        previous_devices=previous_devices,
+    )
+    sources = list(merged["sources"])
+    if matter.get("source"):
+        sources.append(matter["source"])
+    networks = merged["networks"]
+    primary_network = networks[0] if networks else {}
+    thread_devices = [
+        {**row, "network_id": row.get("network_id") or primary_network.get("id")}
+        for row in merged["routers"] + merged["children"]
+    ]
     correlations = correlate_thread_and_matter(thread_devices, matter.get("nodes", []))
     observed_values = [str(source.get("observed_at")) for source in sources if source.get("observed_at")]
     return {
@@ -73,11 +76,14 @@ def build_live_snapshot(
         "read_only": True,
         "sources": sources,
         "thread": {
-            "network": networks[0] if networks else {},
+            "network": primary_network,
             "networks": networks,
-            "routers": routers,
-            "children": children,
-            "routes": routes,
+            "routers": merged["routers"],
+            "children": merged["children"],
+            "routes": [],
+            "links": merged["links"],
+            "stale_devices": merged["stale_devices"],
+            "border_routers": merged["border_routers"],
         },
         "matter": {"nodes": matter.get("nodes", [])},
         "correlations": correlations,
