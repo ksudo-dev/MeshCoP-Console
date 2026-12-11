@@ -1,0 +1,138 @@
+{
+  "observed_at": "2026-12-10T20:05:00Z",
+  "firmware": "fixture-compatible-4.7-shape-unverified",
+  "thread_version": "1.3.0",
+  "network": {
+    "id": "net-synthetic-alpha",
+    "name": "Lab Thread Alpha",
+    "partition_id": "0x5A12F00D",
+    "channel": 20,
+    "pan_id": "0x7A11",
+    "role": "leader",
+    "leader_router_id": 12,
+    "on_mesh_prefixes": ["fd00:db8:100::/64"],
+    "external_routes": ["fd00:db8:200::/64"]
+  },
+  "capabilities": {
+    "router_table": true,
+    "child_table": true,
+    "neighbor_table": true,
+    "route_table": true,
+    "srp_server": true,
+    "backbone_router": false,
+    "nat64": false,
+    "buffer_info": true
+  },
+  "routers": [
+    {
+      "router_id": 12,
+      "rloc16": "0x3000",
+      "ext_address": "02:00:00:00:00:00:00:12",
+      "role": "leader",
+      "next_hop": 12,
+      "path_cost": 0,
+      "link_quality_in": 3,
+      "link_quality_out": 3,
+      "rssi_mean": -42,
+      "rssi_last": -44,
+      "link_margin": 37,
+      "age": 4,
+      "allocated": true
+    },
+    {
+      "router_id": 21,
+      "rloc16": "0x5400",
+      "ext_address": "02:00:00:00:00:00:00:21",
+      "role": "router",
+      "next_hop": 12,
+      "path_cost": 1,
+      "link_quality_in": 3,
+      "link_quality_out": 2,
+      "rssi_mean": -55,
+      "rssi_last": -56,
+      "link_margin": 27,
+      "age": 8,
+      "allocated": true
+    },
+    {
+      "router_id": 34,
+      "rloc16": "0x8800",
+      "ext_address": "02:00:00:00:00:00:00:34",
+      "role": "router",
+      "next_hop": 21,
+      "path_cost": 2,
+      "link_quality_in": 2,
+      "link_quality_out": 2,
+      "rssi_mean": -66,
+      "rssi_last": -68,
+      "link_margin": 18,
+      "age": 16,
+      "allocated": true
+    }
+  ],
+  "children": [
+    {
+      "child_id": 1,
+      "rloc16": "0x3001",
+      "ext_address": "aa:00:00:00:00:00:00:01",
+      "parent_router_id": 12,
+      "mode": "rn",
+      "sleepy": false,
+      "timeout": 240,
+      "age": 2,
+      "link_quality_in": 2,
+      "rssi_mean": -65,
+      "rssi_last": -69,
+      "link_margin": 18
+    },
+    {
+      "child_id": 2,
+      "rloc16": "0x8802",
+      "ext_address": "aa:00:00:00:00:00:00:02",
+      "parent_router_id": 34,
+      "mode": "-",
+      "sleepy": true,
+      "timeout": 300,
+      "poll_period": 5000,
+      "age": 170,
+      "link_quality_in": 1,
+      "rssi_mean": -84,
+      "rssi_last": -86,
+      "link_margin": 6
+    },
+    {
+      "child_id": 3,
+      "rloc16": "0x3003",
+      "ext_address": "aa:00:00:00:00:00:00:03",
+      "parent_router_id": 12,
+      "mode": "-",
+      "sleepy": true,
+      "timeout": 300,
+      "poll_period": 4000,
+      "age": 94,
+      "link_quality_in": 2,
+      "rssi_mean": -72,
+      "rssi_last": -75,
+      "link_margin": 13
+    },
+    {
+      "child_id": 4,
+      "rloc16": "0x5404",
+      "ext_address": "aa:00:00:00:00:00:00:04",
+      "parent_router_id": 21,
+      "mode": "rn",
+      "sleepy": false,
+      "timeout": 240,
+      "age": 5,
+      "link_quality_in": 3,
+      "rssi_mean": -49,
+      "rssi_last": -51,
+      "link_margin": 32
+    }
+  ],
+  "routes": [
+    {"router_id": 12, "next_hop": 12, "path_cost": 0},
+    {"router_id": 21, "next_hop": 12, "path_cost": 1},
+    {"router_id": 34, "next_hop": 21, "path_cost": 2}
+  ]
+}
