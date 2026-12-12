@@ -19,9 +19,9 @@ homeassistant: 2026.12.0
 homeassistant_api: true
 stage: experimental
 options:
-  provider_mode: fixture
+  provider_mode: live
   retention: 48
-  mdns_enabled: true
+  mdns_enabled: false
   matter_server_url: ""
   otbr_url: ""
   gl_s200_enabled: false

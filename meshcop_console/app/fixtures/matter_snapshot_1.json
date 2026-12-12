@@ -20,7 +20,11 @@
       "ha_area_id": "fixture-lab",
       "ha_name": "Lab Occupancy",
       "last_event": "2026-12-10T19:59:50Z",
-      "clusters": [29, 40, 1030],
+      "clusters": [
+        29,
+        40,
+        1030
+      ],
       "attribute_errors": []
     },
     {
@@ -40,26 +44,11 @@
       "ha_area_id": "fixture-lab",
       "ha_name": "Ambiguous Temperature",
       "last_event": "2026-12-10T19:58:00Z",
-      "clusters": [29, 40, 1026],
-      "attribute_errors": []
-    },
-    {
-      "node_id": "103",
-      "endpoint": 0,
-      "fabric_index": 1,
-      "epoch": "commission-3",
-      "available": true,
-      "commissioning_state": "commissioned",
-      "vendor_id": 65522,
-      "product_id": 2001,
-      "software_version": "3.1.0",
-      "device_type": "light",
-      "transport": "wifi",
-      "ha_device_id": "fixture-ha-device-103",
-      "ha_area_id": "fixture-desk",
-      "ha_name": "Wi-Fi Matter Light",
-      "last_event": "2026-12-10T19:59:58Z",
-      "clusters": [6, 8, 29, 40],
+      "clusters": [
+        29,
+        40,
+        1026
+      ],
       "attribute_errors": []
     },
     {
@@ -80,28 +69,12 @@
       "ha_area_id": "fixture-hall",
       "ha_name": "Fixture Bridge",
       "last_event": "2026-12-10T19:59:30Z",
-      "clusters": [29, 40, 51],
+      "clusters": [
+        29,
+        40,
+        51
+      ],
       "attribute_errors": []
-    },
-    {
-      "node_id": "104",
-      "endpoint": 1,
-      "fabric_index": 1,
-      "epoch": "commission-4",
-      "available": true,
-      "commissioning_state": "commissioned",
-      "vendor_id": 65523,
-      "product_id": 3001,
-      "software_version": "5.0.0",
-      "device_type": "bridged_on_off_light",
-      "transport": "bridge_endpoint",
-      "ha_device_id": "fixture-ha-device-104-ep1",
-      "ha_area_id": "fixture-hall",
-      "ha_name": "Bridged Lamp Endpoint",
-      "last_event": "2026-12-10T19:59:31Z",
-      "clusters": [6, 29, 39],
-      "attribute_errors": [],
-      "bridge_parent_node_id": "104"
     }
   ],
   "access_token": "PLANTED_FAKE_MATTER_TOKEN_MUST_NOT_EXPORT"

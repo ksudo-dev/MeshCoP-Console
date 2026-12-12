@@ -1,6 +1,7 @@
 """OpenThread Border Router (ot-br-posix) REST provider.
 
-Reads the active dataset (``GET /api/datasets/active``), node info
+Normal polling reads only node info. Explicit admin dataset reads use
+``GET /node/dataset/active``. Reads node info
 (``GET /api/node`` / ``GET /node``) and diagnostics (``GET /api/diagnostics``
 / ``GET /diagnostics``) from a configured OTBR base URL. Every endpoint is
 best-effort: the REST surface varies by build, so missing endpoints degrade
@@ -49,7 +50,7 @@ class OtbrClient:
         return None
 
     def fetch_dataset(self) -> dict[str, Any] | None:
-        raw = self._try_get("/api/datasets/active", "/datasets/active")
+        raw = self._try_get("/node/dataset/active")
         if isinstance(raw, str):
             return decode_dataset_tlvs(raw)
         if isinstance(raw, dict):
@@ -72,6 +73,8 @@ class OtbrClient:
 
     def fetch_node_info(self) -> dict[str, Any]:
         raw = self._try_get("/api/node", "/node")
+        if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
+            raw = raw["data"].get("attributes", {})
         return raw if isinstance(raw, dict) else {}
 
     def fetch_diagnostics(self) -> Any:
@@ -159,19 +162,10 @@ def fetch_otbr_fragment(client: OtbrClient, *, source_id: str = SOURCE_ID) -> di
     node_info: dict[str, Any] = {}
     diagnostics = None
     try:
-        dataset = client.fetch_dataset()
-    except TransportFailure as failure:
-        if failure.status == "access_denied":
-            return failure_fragment(source_id, "otbr", failure, source_method="rest:/api", observer_id="otbr")
-        problems.append(f"dataset:{failure.detail}")
-    try:
         node_info = client.fetch_node_info()
     except TransportFailure as failure:
         problems.append(f"node:{failure.detail}")
-    try:
-        diagnostics = client.fetch_diagnostics()
-    except TransportFailure as failure:
-        problems.append(f"diagnostics:{failure.detail}")
+    problems.append("diagnostics:unsupported_passive_collection")
     if dataset is None and not node_info and diagnostics is None:
         failure = TransportFailure("offline", "; ".join(problems) or "no_response")
         return failure_fragment(source_id, "otbr", failure, source_method="rest:/api", observer_id="otbr")
@@ -197,7 +191,20 @@ def fetch_otbr_fragment(client: OtbrClient, *, source_id: str = SOURCE_ID) -> di
         network.setdefault("leader_router_id", leader.get("LeaderRouterId"))
         network.setdefault("partition_id", leader.get("PartitionId"))
 
-    routers, children, links = _rows_from_diagnostics(diagnostics)
+    routers, children, links = [], [], []
+    ext = norm_ext(node_info.get("extAddress") or node_info.get("ExtAddress"))
+    pan = node_info.get("extPanId") or node_info.get("ExtPanId")
+    scope = f"net-{str(pan).lower()}" if pan else None
+    if pan:
+        network.update({"id": scope, "ext_pan_id": pan})
+    if ext:
+        routers.append({"id": f"otbr-{ext.replace(':', '')}", "ext_address": ext,
+                        "network_id": scope, "network_type": "thread",
+                        "role": node_info.get("role") or state or "unknown",
+                        "rloc16": node_info.get("rloc16"),
+                        "router_id": node_info.get("routerId"),
+                        "is_border_router": True, "status": "unknown",
+                        "source_id": source_id})
     for row in routers + children:
         row["observed_at"] = observed_at
     status = "partial" if problems else "ok"
@@ -206,7 +213,7 @@ def fetch_otbr_fragment(client: OtbrClient, *, source_id: str = SOURCE_ID) -> di
         provider="otbr",
         status=status,
         observer_id="otbr",
-        source_method="rest:/api/datasets/active,/api/node,/api/diagnostics",
+        source_method="rest:/api/node,/node",
         detail="; ".join(problems) if problems else None,
         capabilities={"dataset": dataset is not None, "diagnostics": diagnostics is not None},
         observed_at=observed_at,

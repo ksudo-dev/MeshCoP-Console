@@ -386,7 +386,7 @@ def main() -> int:
         check("topology: pause stops the layout",
               paused_a == paused_b and bool(evp("return q('#topology-map').dataset.paused==='true';")),
               f"{paused_a} vs {paused_b}")
-        evp("q('#topo-pause').click(); return true;")
+        peers_before = evp("return [...panel.topo.positions.entries()].slice(1);")
         # Dragging a node moves it and does not open the inspector.
         center = node_center()
         transform_before = evp("return q('.graph-node').getAttribute('transform');")
@@ -399,6 +399,11 @@ def main() -> int:
               f"{transform_before} vs {transform_after}")
         check("topology: drag does not open the inspector", bool(evp(
             "return panel.selected===null;")))
+        check("paused drag preserves other node positions", peers_before == evp("return [...panel.topo.positions.entries()].slice(1);"))
+        pinned_before = evp("return [...panel.topo.positions.entries()];")
+        evp("panel.render(); return true;")
+        check("paused positions survive render", pinned_before == evp("return [...panel.topo.positions.entries()];"))
+        check("moving zone rectangles removed", evp("return qa('.zones').length===0;"))
         # Hover highlights the node's links and dims the rest.
         evp("q('.graph-node').dispatchEvent(new MouseEvent('mouseenter')); return true;")
         check("topology: hover highlights links and dims others", bool(evp(
@@ -410,6 +415,24 @@ def main() -> int:
             "return q('#zoom-level').textContent==='120%'"
             "&&q('#topo-viewport').getAttribute('transform').includes('scale(1.2');")))
         evp("q('#zoom-reset').click(); return true;")
+        for width, height in ((1440, 1000), (390, 844)):
+            page.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": width == 390})
+            before_tools = evp("const r=q('.topo-tools').getBoundingClientRect(); return [r.x,r.y,r.width,r.height];")
+            evp("const s=q('#topology-map'); s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true})); return true;")
+            after_tools = evp("const r=q('.topo-tools').getBoundingClientRect(); return [r.x,r.y,r.width,r.height];")
+            check(f"{width}: controls stay fixed on wheel zoom", before_tools == after_tools)
+            check(f"{width}: fixture has only Thread Matter nodes", evp("return panel.snapshot.matter.nodes.every(n=>n.transport==='thread');"))
+            evp("q('#zoom-reset').click(); return true;")
+            positions = evp("return [...panel.topo.positions.entries()];")
+            evp("panel.snapshot.observed_at='synthetic-fresh-time'; panel.render(); return true;")
+            check(f"{width}: paused refresh preserves positions", positions == evp("return [...panel.topo.positions.entries()];"))
+        evp("panel._testOriginal=panel.snapshot; panel.snapshot=structuredClone(panel.snapshot); const [a,b]=panel.snapshot.thread.routers; panel.snapshot.thread.links=[{from_id:a.id,to_id:b.id,lqi:3,rssi_last:-44,source_id:'synthetic-direction',observed_at:'synthetic-time'},{from_id:b.id,to_id:a.id,strength:'unknown',source_id:'synthetic-direction',observed_at:'synthetic-time'}]; panel.render(); return true;")
+        for index, expected in ((0, "RSSI -44"), (1, "Direction metrics unknown")):
+            evp(f"const r=q('.table-alternative [data-kind=edge][data-id=\\\"{index}\\\"]'); r.focus(); r.click(); return true;")
+            check(f"direction {index}: independent inspector", expected in evp("return q('.inspector').textContent;"))
+            evp("q('#inspector-close').click(); return true;")
+        evp("panel.snapshot=panel._testOriginal; delete panel._testOriginal; panel.render(); return true;")
+        page.send("Emulation.setDeviceMetricsOverride", {"width":1440,"height":1000,"deviceScaleFactor":1,"mobile":False})
         # Search finds a node and marks it.
         evp("q('#topo-search').focus(); return true;")
         page.send("Input.insertText", {"text": "leader"})
@@ -482,10 +505,29 @@ def main() -> int:
         page.send("Page.reload")
         check("desktop: loads with reduced motion", wait_for(
             lambda: bool(evp("return Boolean(q('#refresh'));"))))
+        server.terminate()
+        server.wait(timeout=5)
+        (data_root / "options.json").write_text('{"provider_mode":"live","mdns_enabled":false,"retention":4}')
+        server = subprocess.Popen([sys.executable, "-c", script], cwd=APP_ROOT, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        check("empty live server starts", wait_for(lambda: http_json(f"http://127.0.0.1:{server_port}/health").get("status") == "ok"))
+        for width, height in ((1440,1000),(390,844)):
+            page.send("Emulation.setDeviceMetricsOverride", {"width":width,"height":height,"deviceScaleFactor":1,"mobile":width==390})
+            page.send("Page.navigate", {"url":app_url})
+            check(f"{width}: live mode has no fixture fallback", wait_for(lambda: bool(evp("return panel.snapshot?.fixture_mode===false && panel.snapshot.matter.nodes.length===0 && panel.snapshot.thread.routers.length===0;"))))
+            check(f"{width}: live source explicitly unsupported", evp("return panel.snapshot.sources[0].status==='unsupported' && panel.history.snapshots.every(s=>s.fixture_mode===false);"))
+            shot = page.send("Page.captureScreenshot", {"format":"png"})
+            (SHOT_DIR / f"live-empty-{width}.png").write_bytes(base64.b64decode(shot["data"]))
     finally:
         browser_proc.terminate()
         proxy.shutdown()
         server.terminate()
+        server.wait(timeout=5)
+        browser_proc.wait(timeout=5)
+        import shutil
+        shutil.rmtree(data_root)
+        shutil.rmtree(user_data)
+        shutil.rmtree(downloads)
 
     print(f"\n{len(FAILURES)} FAILURES: {'; '.join(FAILURES)}" if FAILURES
           else "\nALL BROWSER CHECKS PASSED")

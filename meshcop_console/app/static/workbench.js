@@ -331,6 +331,12 @@ class MeshCoPConsolePanel extends HTMLElement {
       ...(this.snapshot.thread?.children || []).map((row) => ({ ...row, _kind: "child" })),
       ...(this.snapshot.matter?.nodes || []).map((row) => ({ ...row, _kind: "matter" })),
     ];
+    if (this.selected.kind === "edge") {
+      const e = this._topoGraph?.edges[Number(this.selected.id)];
+      if (e) return {id: this.selected.id, _kind: "edge", label: e.from.label + " → " + e.to.label,
+        direction: e.from.id + " → " + e.to.id, metrics: e.label, source: e.source,
+        observed_at: e.observed_at, status: e.type};
+    }
     return all.find((row) => row.id === this.selected.id) || null;
   }
 
@@ -351,7 +357,7 @@ class MeshCoPConsolePanel extends HTMLElement {
       <main>
         <header class="topbar">
           <div>
-            <p class="eyebrow">${fixtureMode ? "PRIVATE FIXTURE MODE" : "LIVE READ-ONLY MODE"} · CUSTOM UI</p>
+            <p class="eyebrow">${fixtureMode ? "SYNTHETIC DEMO MODE" : "LIVE READ-ONLY MODE"} · CUSTOM UI</p>
             <h1>MeshCoP Console</h1>
             <p class="subtitle">${esc(network.name)} · Partition ${esc(display(network.partition_id))} · Channel ${esc(display(network.channel))}</p>
           </div>
@@ -405,7 +411,7 @@ class MeshCoPConsolePanel extends HTMLElement {
     const unavailable = matter.filter((r) => r.available === false).length;
     return `
       <section class="cards" aria-label="Snapshot summary">
-        ${this.card("Routers", routers.length, "Actual provider records")}
+        ${this.card("Routers", routers.length, this.snapshot.fixture_mode ? "Synthetic demo records" : "Reported records")}
         ${this.card("Children", children.length, `${children.filter((r) => r.sleepy === true).length} confirmed sleepy`)}
         ${this.card("Matter endpoints", matter.length, `${unavailable} unavailable`)}
         ${this.card("Verified joins", correlations.filter((r) => r.status === "matched").length, `${warnings} stale/partial Thread rows`)}
@@ -444,7 +450,7 @@ class MeshCoPConsolePanel extends HTMLElement {
 
   matterTable() {
     const rows = this.rows("matter");
-    return `<div class="tablewrap"><table><thead><tr>${this.header("matter", "node_id", "Node")}<th>Endpoint</th><th>Name</th><th>Transport</th><th>Device type</th><th>Available</th><th>Commissioning</th><th>Software</th><th>Last event</th><th>Errors</th></tr></thead><tbody>${rows.map((r) => `<tr tabindex="0" data-kind="matter" data-id="${esc(r.id)}"><td>${esc(r.node_id)}</td><td>${esc(r.endpoint)}</td><td>${esc(r.ha_name)}</td><td>${this.badge(r.transport)}</td><td>${esc(r.device_type)}</td><td>${this.badge(r.status)}</td><td>${esc(r.commissioning_state)}</td><td>${esc(display(r.software_version))}</td><td>${esc(display(r.last_event))}</td><td>${esc(r.attribute_errors?.join(", ") || "None")}</td></tr>`).join("") || this.emptyRow(10)}</tbody></table></div>`;
+    return `<div class="tablewrap"><table><thead><tr>${this.header("matter", "node_id", "Node")}<th>Endpoint</th><th>Name</th><th>Transport</th><th>Device type</th><th>Available</th><th>Commissioning</th><th>Software</th><th>Last event</th><th>Errors</th></tr></thead><tbody>${rows.map((r) => `<tr tabindex="0" data-kind="matter" data-id="${esc(r.id)}"><td>${esc(r.node_id)}</td><td>${esc(r.endpoint)}</td><td>${esc(r.ha_name)}</td><td>${this.badge(r.transport)}</td><td>${esc(r.device_type)}</td><td>${this.badge(r.status)}</td><td>${esc(r.commissioning_state)}</td><td>${esc(display(r.software_version))}</td><td>${esc(display(r.last_event))}</td><td>${esc(r.attribute_errors?.join(", ") || "Unknown / not reported")}</td></tr>`).join("") || this.emptyRow(10)}</tbody></table></div>`;
   }
 
   correlationTable() {
@@ -481,8 +487,7 @@ class MeshCoPConsolePanel extends HTMLElement {
           <desc id="map-desc">Interactive physics map. Drag nodes, pan and zoom. Every node and relationship is also available in the synchronized tables.</desc>
           <defs><filter id="glow"><feGaussianBlur stdDeviation="5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
           <g id="topo-viewport" transform="translate(${t.x} ${t.y}) scale(${t.k})">
-          <g class="zones"><rect x="20" y="30" width="1080" height="360" rx="24"/><text x="48" y="66">THREAD MESH · observed provider evidence</text><rect x="20" y="420" width="1080" height="200" rx="24"/><text x="48" y="456">MATTER LAYER · controller evidence</text></g>
-          <g class="edges">${graph.edges.map((edge) => this.edgeSvg(edge)).join("")}</g>
+          <g class="edges">${graph.edges.map((edge, index) => this.edgeSvg(edge, index)).join("")}</g>
           <g class="nodes">${graph.nodes.map((node) => this.nodeSvg(node)).join("")}</g>
           </g>
         </svg>
@@ -508,7 +513,8 @@ class MeshCoPConsolePanel extends HTMLElement {
     };
     routers.forEach((row) => addNode(row, "router", row.name || `${row.role} · R${display(row.router_id)}`));
     children.forEach((row) => addNode(row, "child", row.name || `Child ${row.child_id}${row.sleepy ? " · sleepy" : ""}`));
-    matter.forEach((row) => addNode(row, "matter", `${row.ha_name} · EP${row.endpoint}`));
+    (this.snapshot.thread?.stale_devices || []).forEach((row) => addNode(row, "router", row.name || row.id));
+    matter.filter((row) => row.transport === "thread").forEach((row) => addNode(row, "matter", `${row.ha_name} · EP${row.endpoint}`));
     const linkLabel = (parts) => parts.filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
     const edges = [];
     const seenPairs = new Set();
@@ -523,17 +529,18 @@ class MeshCoPConsolePanel extends HTMLElement {
       const from = byId.get(link.from_id);
       const to = byId.get(link.to_id);
       const weak = (link.lqi !== null && link.lqi !== undefined && link.lqi <= 1) || (link.rssi_last !== null && link.rssi_last !== undefined && link.rssi_last <= -85);
-      pushEdge(from, to, weak ? "weak" : "strong", linkLabel([
+      pushEdge(from, to, weak ? "weak" : (link.strength || "unknown"), linkLabel([
         link.rssi_last !== null && link.rssi_last !== undefined ? `RSSI ${link.rssi_last} dBm` : (link.rssi_mean !== null && link.rssi_mean !== undefined ? `RSSI ${link.rssi_mean} dBm` : null),
         link.lqi !== null && link.lqi !== undefined ? `LQI ${link.lqi}` : (link.lqi_in !== null && link.lqi_in !== undefined ? `LQI in ${link.lqi_in}` : null),
         link.lqi_out !== null && link.lqi_out !== undefined ? `out ${link.lqi_out}` : null,
+        link.link_margin !== null && link.link_margin !== undefined ? `margin ${link.link_margin} dB` : null,
         link.path_cost !== null && link.path_cost !== undefined ? `cost ${link.path_cost}` : null,
-      ]) || "Reported link", link.source_id, link.observed_at);
+      ]) || "Direction metrics unknown", link.source_id, link.observed_at);
     });
     children.forEach((row) => {
       const child = byId.get(row.id);
       const parent = byId.get(row.parent_id);
-      pushEdge(parent, child, row.link_quality_in <= 1 ? "weak" : "strong", linkLabel([`LQI ${display(row.link_quality_in)}`, row.rssi_last !== null && row.rssi_last !== undefined ? `${row.rssi_last} dBm` : null]), row.source_id, row.observed_at);
+      pushEdge(parent, child, row.link_quality_in == null ? "unknown" : row.link_quality_in <= 1 ? "weak" : "strong", linkLabel([`LQI ${display(row.link_quality_in)}`, row.rssi_last !== null && row.rssi_last !== undefined ? `${row.rssi_last} dBm` : null]), row.source_id, row.observed_at);
     });
     routes.forEach((row) => {
       pushEdge(byId.get(row.from_id), byId.get(row.to_id), row.link_quality_in <= 1 ? "weak" : "strong", `LQI ${display(row.link_quality_in)}`, row.source_id, row.observed_at);
@@ -593,6 +600,7 @@ class MeshCoPConsolePanel extends HTMLElement {
     const velocities = this.topo.velocities;
     const nodes = graph.nodes;
     const center = { x: 560, y: 300 };
+    if (!this.topo.paused) {
     for (let i = 0; i < nodes.length; i++) {
       const a = nodes[i];
       const pa = positions.get(a.id);
@@ -633,11 +641,12 @@ class MeshCoPConsolePanel extends HTMLElement {
       va.x += fx; va.y += fy;
       vb.x -= fx; vb.y -= fy;
     });
+    }
     nodes.forEach((node) => {
       const position = positions.get(node.id);
       const velocity = velocities.get(node.id);
       if (!position || !velocity) return;
-      if (this.topo.drag?.id !== node.id) {
+      if (!this.topo.paused && this.topo.drag?.id !== node.id) {
         velocity.x *= 0.86;
         velocity.y *= 0.86;
         position.x += velocity.x;
@@ -665,7 +674,7 @@ class MeshCoPConsolePanel extends HTMLElement {
     const point = svg.createSVGPoint();
     point.x = event.clientX;
     point.y = event.clientY;
-    const ctm = viewport.getCTM();
+    const ctm = viewport.getScreenCTM();
     if (!ctm) return null;
     return point.matrixTransform(ctm.inverse());
   }
@@ -738,8 +747,9 @@ class MeshCoPConsolePanel extends HTMLElement {
       }
       if (this.topo.pan) {
         const pan = this.topo.pan;
-        this.topo.transform.x = pan.tx + (event.clientX - pan.sx);
-        this.topo.transform.y = pan.ty + (event.clientY - pan.sy);
+        const matrix = svg.getScreenCTM();
+        this.topo.transform.x = pan.tx + (event.clientX - pan.sx) / (matrix?.a || 1);
+        this.topo.transform.y = pan.ty + (event.clientY - pan.sy) / (matrix?.d || 1);
         this._topoApplyTransform();
       }
     });
@@ -766,15 +776,15 @@ class MeshCoPConsolePanel extends HTMLElement {
     });
   }
 
-  edgeSvg(edge) {
+  edgeSvg(edge, index) {
     const midX = (edge.from.x + edge.to.x) / 2;
     const midY = (edge.from.y + edge.to.y) / 2;
-    return `<g class="edge ${edge.type}"><line x1="${edge.from.x}" y1="${edge.from.y}" x2="${edge.to.x}" y2="${edge.to.y}"/><g class="edge-label" transform="translate(${midX} ${midY})"><rect x="-72" y="-12" width="144" height="24" rx="12"/><text y="4">${esc(edge.label)}</text></g></g>`;
+    return `<g class="edge ${edge.type}" tabindex="0" role="button" data-kind="edge" data-id="${index}" aria-label="${esc(edge.from.label)} to ${esc(edge.to.label)}: ${esc(edge.label)}"><line x1="${edge.from.x}" y1="${edge.from.y}" x2="${edge.to.x}" y2="${edge.to.y}"/><g class="edge-label" transform="translate(${midX} ${midY})"><rect x="-72" y="-12" width="144" height="24" rx="12"/><text y="4">${esc(edge.label)}</text></g></g>`;
   }
 
   nodeSvg(node) {
     const selected = this.selected?.id === node.id;
-    const state = node.status || (node.available === false ? "offline" : "ok");
+    const state = node.status || (node.available === false ? "offline" : "unknown");
     const isRouter = node.kind === "router";
     const isBR = isRouter && node.is_border_router;
     const isLeader = isRouter && node.role === "leader";
@@ -795,7 +805,7 @@ class MeshCoPConsolePanel extends HTMLElement {
   }
 
   topologyAlternative(graph) {
-    return `<div class="tablewrap"><table><thead><tr><th>From</th><th>To</th><th>Evidence type</th><th>Metric</th><th>Source</th><th>Observed</th></tr></thead><tbody>${graph.edges.map((edge) => `<tr><td>${esc(edge.from.label)}</td><td>${esc(edge.to.label)}</td><td>${esc(edge.type)}</td><td>${esc(edge.label)}</td><td>${esc(edge.source)}</td><td>${esc(edge.observed_at)}</td></tr>`).join("") || this.emptyRow(6)}</tbody></table></div>`;
+    return `<div class="tablewrap"><table><thead><tr><th>From</th><th>To</th><th>Evidence type</th><th>Metric</th><th>Source</th><th>Observed</th></tr></thead><tbody>${graph.edges.map((edge, index) => `<tr tabindex="0" data-kind="edge" data-id="${index}"><td>${esc(edge.from.label)}</td><td>${esc(edge.to.label)}</td><td>${esc(edge.type)}</td><td>${esc(edge.label)}</td><td>${esc(edge.source)}</td><td>${esc(edge.observed_at)}</td></tr>`).join("") || this.emptyRow(6)}</tbody></table></div>`;
   }
 
   stalePanel() {
@@ -835,7 +845,7 @@ class MeshCoPConsolePanel extends HTMLElement {
     const incidents = [...(this.history.incidents || [])].reverse();
     return `<section class="panel"><div class="panelhead"><div><p class="eyebrow">OBSERVED CHANGES</p><h2>Incident timeline</h2></div><span>${this.history.snapshots?.length || 0} retained snapshots · bounded local history</span></div>
       <div class="timeline">${incidents.map((incident) => `<article class="incident ${esc(incident.severity)}"><div class="timeline-mark"></div><div><div class="incident-head"><strong>${esc(incident.summary)}</strong>${this.badge(incident.confidence)}</div><p>${esc(incident.before)} → ${esc(incident.after)}</p><small>${esc(incident.observed_at)} · ${esc(incident.source_id)} · ${esc(incident.kind)}</small></div></article>`).join("") || `<div class="empty-state"><strong>No observed changes yet.</strong><p>${this.snapshot.fixture_mode === false ? "Refresh evidence after a real state change; gaps and source failures remain separate from device health." : "Use “Refresh fixture” to advance to the parent-change and separate Matter-failure snapshot."}</p></div>`}</div>
-      <div class="explain"><strong>Failure-layer rule</strong><p>A Thread parent change and a Matter availability failure are separate incidents unless evidence proves a relationship. This timeline refuses to blame the mesh for an unrelated Matter-over-Wi-Fi failure.</p></div>
+      <div class="explain"><strong>Failure-layer rule</strong><p>A Thread parent change and a Matter availability failure are separate incidents unless evidence proves a relationship. A controller failure is not proof of a Thread link failure.</p></div>
     </section>`;
   }
 

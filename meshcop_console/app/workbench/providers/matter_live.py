@@ -229,10 +229,6 @@ def _attr(attributes: dict[str, Any], endpoint: int, cluster: int, attribute: in
     ):
         if key in attributes:
             return attributes[key]
-    suffix = f"/{cluster}/{attribute}"
-    for key, value in attributes.items():
-        if str(key).endswith(suffix):
-            return value
     return None
 
 
@@ -312,7 +308,7 @@ def _topology_rows_from_diag(
     return None, [], links
 
 
-def normalize_nodes_result(result: Any, observed_at: str) -> dict[str, Any]:
+def normalize_nodes_result(result: Any, observed_at: str, graph: Any = None) -> dict[str, Any]:
     """Normalize a get_nodes result into matter nodes + thread topology."""
     matter_payload_nodes: list[dict[str, Any]] = []
     routers: list[dict[str, Any]] = []
@@ -331,8 +327,10 @@ def normalize_nodes_result(result: Any, observed_at: str) -> dict[str, Any]:
         node_id = _pick(entry, "node_id", "nodeId", "id")
         if node_id is None:
             continue
-        ext = norm_ext(_attr(attributes, 0, 53, 63))
-        ext_pan = _attr(attributes, 0, 53, 4)
+        graph_nodes = graph.get("nodes", []) if isinstance(graph, dict) else []
+        evidence = next((r for r in graph_nodes if str(r.get("node_id")) == str(node_id) and r.get("network_type") == "thread"), {})
+        ext = norm_ext(_attr(attributes, 0, 53, 63)) or norm_ext(evidence.get("ext_address"))
+        ext_pan = _attr(attributes, 0, 53, 4) or evidence.get("ext_pan_id")
         network_id = f"net-{ext_hex(ext_pan)}" if ext_pan is not None else None
         if ext_pan is not None and not network:
             network = {
@@ -345,6 +343,7 @@ def normalize_nodes_result(result: Any, observed_at: str) -> dict[str, Any]:
         vendor_name = _attr(attributes, 0, 40, 1)
         product_name = _attr(attributes, 0, 40, 3)
         label = _attr(attributes, 0, 40, 5)
+        endpoint_start = len(matter_payload_nodes)
         matter_payload_nodes.append(
             {
                 "node_id": str(node_id),
@@ -356,14 +355,22 @@ def normalize_nodes_result(result: Any, observed_at: str) -> dict[str, Any]:
                 "product_id": _attr(attributes, 0, 40, 4),
                 "software_version": _attr(attributes, 0, 40, 10),
                 "device_type": product_name or "matter_node",
-                "transport": "thread" if ext else "unknown",
+                "transport": "thread" if evidence or any(str(k).startswith("0/53/") for k in attributes) else "unknown",
                 "thread_network_id": network_id,
                 "thread_ext_address": ext,
                 "ha_name": label or product_name or vendor_name or f"Node {node_id}",
                 "clusters": [],
                 "attribute_errors": [],
+                "diagnostics": {str(a): _attr(attributes, 0, 53, a) for a in range(9, 63) if isinstance(_attr(attributes, 0, 53, a), (int, float, bool))},
             }
         )
+        endpoints = sorted({int(str(k).split("/")[0]) for k in attributes if str(k).split("/")[0].isdigit()} | {0})
+        root_row = matter_payload_nodes[endpoint_start]
+        for endpoint in endpoints:
+            if endpoint:
+                matter_payload_nodes.append({**root_row, "endpoint": endpoint,
+                    "endpoint_parent": entry.get("endpoint_parents", {}).get(str(endpoint)),
+                    "bridge_parent_node_id": str(node_id) if evidence.get("is_bridge") else None})
         if ext:
             row, kids, node_links = _topology_rows_from_diag(
                 ext=ext,
@@ -374,6 +381,12 @@ def normalize_nodes_result(result: Any, observed_at: str) -> dict[str, Any]:
                 observed_at=observed_at,
                 network_id=network_id,
             )
+            for item in ([row] if row else []) + kids:
+                item["network_id"] = network_id
+                item["is_online"] = _pick(entry, "available")
+                item["status"] = "offline" if item["is_online"] is False else "unknown"
+            for link in node_links:
+                link["network_id"] = network_id
             if row:
                 routers.append(row)
             children.extend(kids)
@@ -433,40 +446,65 @@ def normalize_border_routers_result(result: Any, observed_at: str) -> tuple[list
     return routers, border_routers
 
 
-def normalize_topology_result(result: Any, observed_at: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    routers: list[dict[str, Any]] = []
-    children: list[dict[str, Any]] = []
-    links: list[dict[str, Any]] = []
-    entries: list[Any] = []
-    if isinstance(result, dict):
-        entries = result.get("nodes") or result.get("topology") or []
-    elif isinstance(result, list):
-        entries = result
-    for entry in entries:
-        if not isinstance(entry, dict):
+def normalize_topology_result(result: Any, observed_at: str) -> tuple[list[dict], list[dict], list[dict]]:
+    """matterjs-server v1.5.5 NetworkTopology, schema 13/14."""
+    from datetime import datetime, timezone
+    if not isinstance(result, dict) or not isinstance(result.get("connections"), list) or not isinstance(result.get("nodes"), list):
+        raise TransportFailure("unsupported", "topology_graph_contract_unavailable")
+    stamp = result.get("collected_at")
+    try:
+        collected = datetime.fromtimestamp(stamp / 1000, timezone.utc).isoformat() if isinstance(stamp, (int, float)) else None
+    except (ValueError, OverflowError, OSError):
+        raise TransportFailure("malformed", "invalid_topology_timestamp")
+    routers, children, links = [], [], []
+    admitted = {}
+    for entry in result.get("nodes", []):
+        if not isinstance(entry, dict) or entry.get("network_type") != "thread":
             continue
-        ext = norm_ext(_pick(entry, "extAddress", "ext_address", "extendedAddress"))
-        if not ext:
+        if entry.get("kind") not in ("matter", "border_router", "thread_unknown"):
             continue
-        role = _pick(entry, "routingRole", "routing_role", "role")
-        role_enum = role if isinstance(role, int) else None
-        if isinstance(role, str):
-            role_enum = {"leader": 6, "router": 5, "reed": 4, "enddevice": 3, "sleepyenddevice": 2}.get(
-                role.replace("_", "").replace(" ", "").lower()
-            )
-        row, kids, node_links = _topology_rows_from_diag(
-            ext=ext,
-            role_enum=role_enum,
-            rloc16=_pick(entry, "rloc16", "rloc"),
-            neighbors=_pick(entry, "neighbors", "neighborTable", "neighbor_table"),
-            routes=_pick(entry, "routes", "routeTable", "route_table"),
-            observed_at=observed_at,
-            network_id=None,
-        )
-        if row:
-            routers.append(row)
-        children.extend(kids)
-        links.extend(node_links)
+        graph_id = entry.get("id")
+        if not isinstance(graph_id, str):
+            continue
+        ext = norm_ext(entry.get("ext_address"))
+        pan = ext_hex(entry.get("ext_pan_id"))
+        scope = f"net-{pan}" if pan else None
+        role = entry.get("role") or "unknown"
+        available = entry.get("available")
+        row = {
+            "id": f"graph-{graph_id}", "graph_id": graph_id,
+            "ext_address": ext, "network_id": scope, "network_type": "thread",
+            "role": role, "rloc16": entry.get("rloc16"),
+            "is_border_router": entry.get("kind") == "border_router",
+            "is_online": available, "status": "offline" if available is False else "unknown",
+            "source_id": SOURCE_ID, "source_method": "get_network_topology",
+            "observed_at": collected, "received_at": observed_at,
+            "timestamp_kind": "graph_assembled", "metric_observed_at": None,
+        }
+        admitted[graph_id] = row
+        (children if role in ("end_device", "sleepy_end_device") else routers).append(row)
+    for edge in result["connections"]:
+        if not isinstance(edge, dict) or edge.get("network") != "thread":
+            continue
+        a, b = admitted.get(edge.get("source")), admitted.get(edge.get("target"))
+        if not a or not b:
+            continue
+        if a["network_id"] and b["network_id"] and a["network_id"] != b["network_id"]:
+            continue
+        for origin, target, direction in ((a, b, "source_to_target"), (b, a, "target_to_source")):
+            metric = edge.get(direction)
+            metric = metric if isinstance(metric, dict) else {}
+            links.append({
+                "from_id": origin["id"], "to_id": target["id"],
+                "from_ext": origin["ext_address"], "to_ext": target["ext_address"],
+                "network_id": origin["network_id"] if origin["network_id"] == target["network_id"] else None,
+                "network": "thread", "direction": direction,
+                "strength": metric.get("strength", "unknown"),
+                "lqi": metric.get("lqi"), "rssi_last": metric.get("rssi"),
+                "link_margin": None, "path_cost": edge.get("path_cost"),
+                "via_route_table": edge.get("via_route_table", False),
+                "source_id": SOURCE_ID, "observed_at": collected, "received_at": observed_at,
+            })
     return routers, children, links
 
 
@@ -481,7 +519,7 @@ def fetch_matter_fragment(client: MatterServerClient, *, source_id: str = SOURCE
             source_id, "matter_server", failure,
             source_method="websocket:get_nodes", observer_id="matter-server",
         )
-        empty_matter = normalize_matter_snapshot({"observed_at": observed_at, "nodes": []}, source_id=source_id)
+        empty_matter = {"source": fragment["source"], "nodes": []}
         return {"fragment": fragment, "matter": empty_matter}
     normalized = normalize_nodes_result(nodes_result, observed_at)
     routers = list(normalized["routers"])
@@ -498,22 +536,14 @@ def fetch_matter_fragment(client: MatterServerClient, *, source_id: str = SOURCE
     except TransportFailure as failure:
         problems.append(f"border_routers:{failure.detail}")
     try:
-        topo_routers, topo_children, topo_links = normalize_topology_result(
-            client.command("get_network_topology"), observed_at
-        )
-        if topo_routers or topo_children:
-            known = {row.get("ext_address") for row in routers}
-            routers.extend(row for row in topo_routers if row.get("ext_address") not in known)
-            known_children = {row.get("ext_address") for row in children}
-            children.extend(row for row in topo_children if row.get("ext_address") not in known_children)
-            links.extend(topo_links)
+        graph_result = client.command("get_network_topology", {"refresh": False})
+        topo_routers, topo_children, topo_links = normalize_topology_result(graph_result, observed_at)
+        normalized["matter"] = normalize_nodes_result(nodes_result, observed_at, graph_result)["matter"]
+        routers, children, links = topo_routers, topo_children, topo_links
     except TransportFailure as failure:
         problems.append(f"topology:{failure.detail}")
-    try:
-        client.command("get_thread_diagnostics")
-    except TransportFailure as failure:
-        problems.append(f"diagnostics:{failure.detail}")
-    status = "partial" if problems else "ok"
+    # Diagnostics queries may start radio collection; polls consume cached graph evidence only.
+    status = "partial" if problems else ("ok" if routers or children else "unknown")
     source = observation_source(
         source_id=source_id,
         provider="matter_server",
@@ -534,4 +564,5 @@ def fetch_matter_fragment(client: MatterServerClient, *, source_id: str = SOURCE
         "links": links,
         "border_routers": border_routers,
     }
+    normalized["matter"]["source"] = source
     return {"fragment": fragment, "matter": normalized["matter"]}

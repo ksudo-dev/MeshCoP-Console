@@ -189,6 +189,9 @@ def _pseudonymize_row(
 def sanitized_export(
     snapshot: dict[str, Any], incidents: list[dict[str, Any]], *, salt: bytes | None = None
 ) -> dict[str, Any]:
+    from .scope import thread_snapshot, thread_incidents
+    snapshot = thread_snapshot(snapshot)
+    incidents = thread_incidents(incidents, [snapshot])
     bundle_salt = salt or token_bytes(32)
     thread = snapshot.get("thread", {})
     matter = snapshot.get("matter", {})

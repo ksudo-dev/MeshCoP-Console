@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .scope import thread_snapshot, thread_incidents
 from copy import deepcopy
 from typing import Any
 
@@ -12,14 +13,15 @@ class SnapshotHistory:
 
     @property
     def snapshots(self) -> list[dict[str, Any]]:
-        return deepcopy(self._snapshots)
+        return [thread_snapshot(s) for s in self._snapshots]
 
     @property
     def incidents(self) -> list[dict[str, Any]]:
-        return deepcopy(self._incidents)
+        return thread_incidents(self._incidents, self.snapshots)
 
     def add(self, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
-        previous = self._snapshots[-1] if self._snapshots else None
+        snapshot = thread_snapshot(snapshot)
+        previous = self.snapshots[-1] if self._snapshots else None
         created = diff_snapshots(previous, snapshot) if previous else []
         self._snapshots.append(deepcopy(snapshot))
         self._snapshots = self._snapshots[-self.retention :]

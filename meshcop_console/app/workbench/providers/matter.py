@@ -26,6 +26,8 @@ MATTER_FIELDS = {
     "clusters",
     "attribute_errors",
     "bridge_parent_node_id",
+    "endpoint_parent",
+    "diagnostics",
 }
 
 
@@ -38,6 +40,8 @@ def normalize_matter_snapshot(payload: Any, *, source_id: str = "matter-fixture"
         try:
             row = require_mapping(raw, "Matter node")
             safe = {key: row.get(key) for key in MATTER_FIELDS if key in row}
+            if safe.get("transport") != "thread":
+                continue
             node_id = safe.get("node_id")
             endpoint = optional_int(safe.get("endpoint"))
             if node_id is None or endpoint is None:
@@ -70,6 +74,8 @@ def normalize_matter_snapshot(payload: Any, *, source_id: str = "matter-fixture"
                     "clusters": list(safe.get("clusters") or []),
                     "attribute_errors": list(safe.get("attribute_errors") or []),
                     "bridge_parent_node_id": safe.get("bridge_parent_node_id"),
+                    "endpoint_parent": safe.get("endpoint_parent"),
+                    "diagnostics": {str(k): v for k, v in (safe.get("diagnostics") or {}).items() if isinstance(v, (int, float, bool))},
                     "source_id": source_id,
                     "observed_at": observed_at,
                 }
@@ -80,7 +86,7 @@ def normalize_matter_snapshot(payload: Any, *, source_id: str = "matter-fixture"
         "source": {
             "id": source_id,
             "provider": "matter_server",
-            "status": "partial" if errors else "ok",
+            "status": "partial" if errors else ("ok" if nodes else "unknown"),
             "observed_at": observed_at,
             "detail": "; ".join(errors) if errors else None,
             "server_version": root.get("server_version") or "not_verified",

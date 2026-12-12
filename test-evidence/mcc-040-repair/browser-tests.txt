@@ -1,0 +1,52 @@
+PASS server starts
+PASS desktop: UI loads under randomized ingress prefix
+PASS desktop: base href carries the ingress prefix
+PASS desktop: no external requests
+PASS desktop: inventory tables populated
+PASS desktop: concise live-status region, workspace not aria-live
+PASS desktop: search caret preserved across render
+PASS desktop: status filter applies
+PASS desktop: sorting reverses row order
+PASS desktop: focus stays on sort button after sorting
+PASS desktop: inspector opens from keyboard
+PASS desktop: Escape closes inspector and restores focus to row
+PASS desktop: Back control closes inspector and restores focus
+PASS desktop: topology renders nodes and table alternative
+PASS topology: physics layout moves nodes
+PASS topology: pause stops the layout
+PASS topology: drag moves the node
+PASS topology: drag does not open the inspector
+PASS paused drag preserves other node positions
+PASS paused positions survive render
+PASS moving zone rectangles removed
+PASS topology: hover highlights links and dims others
+PASS topology: zoom in updates viewport
+PASS 1440: controls stay fixed on wheel zoom
+PASS 1440: fixture has only Thread Matter nodes
+PASS 1440: paused refresh preserves positions
+PASS 390: controls stay fixed on wheel zoom
+PASS 390: fixture has only Thread Matter nodes
+PASS 390: paused refresh preserves positions
+PASS direction 0: independent inspector
+PASS direction 1: independent inspector
+PASS topology: search marks the matching node
+PASS desktop: topology node opens inspector
+PASS desktop: history empty before refresh
+PASS desktop: refresh advances to fixture snapshot 2
+PASS desktop: focus returns to Refresh after refresh
+PASS desktop: parent change and Matter failure stay separate incidents
+PASS export: download file created
+PASS export: no planted secrets in download
+PASS export: joins preserved inside the export
+PASS export: success reported only after download created
+PASS phone: UI loads
+PASS phone: inspector is a bottom sheet
+PASS admin: tab explains the disabled state when tools are off
+PASS desktop: loads with reduced motion
+PASS empty live server starts
+PASS 1440: live mode has no fixture fallback
+PASS 1440: live source explicitly unsupported
+PASS 390: live mode has no fixture fallback
+PASS 390: live source explicitly unsupported
+
+ALL BROWSER CHECKS PASSED

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .scope import thread_snapshot
 from .providers.gl_s200 import normalize_gl_snapshot
 from .providers.matter import correlate_thread_and_matter, normalize_matter_snapshot
 
@@ -21,7 +22,7 @@ def build_snapshot(
         str(thread["source"].get("observed_at")),
         str(matter["source"].get("observed_at")),
     )
-    return {
+    return thread_snapshot({
         "snapshot_id": snapshot_id,
         "observed_at": observed_at,
         "fixture_mode": True,
@@ -34,7 +35,7 @@ def build_snapshot(
         },
         "matter": {"nodes": matter["nodes"]},
         "correlations": correlations,
-    }
+    })
 
 
 def build_live_snapshot(
@@ -61,15 +62,18 @@ def build_live_snapshot(
     sources = list(merged["sources"])
     if matter.get("source"):
         sources.append(matter["source"])
+    if not sources:
+        sources.append({"id": "configuration", "provider": "configuration", "status": "unsupported",
+                        "detail": "No evidence providers configured", "observed_at": None})
     networks = merged["networks"]
     primary_network = networks[0] if networks else {}
     thread_devices = [
-        {**row, "network_id": row.get("network_id") or primary_network.get("id")}
+        {**row, "network_id": row.get("network_id")}
         for row in merged["routers"] + merged["children"]
     ]
     correlations = correlate_thread_and_matter(thread_devices, matter.get("nodes", []))
     observed_values = [str(source.get("observed_at")) for source in sources if source.get("observed_at")]
-    return {
+    return thread_snapshot({
         "snapshot_id": snapshot_id,
         "observed_at": max(observed_values) if observed_values else None,
         "fixture_mode": False,
@@ -87,4 +91,4 @@ def build_live_snapshot(
         },
         "matter": {"nodes": matter.get("nodes", [])},
         "correlations": correlations,
-    }
+    })

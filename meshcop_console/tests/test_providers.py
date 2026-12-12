@@ -255,17 +255,22 @@ class OtbrTest(unittest.TestCase):
         self.assertEqual("1122334455667788", decoded["ext_pan_id"])
         self.assertIn("fd00:db8:1:0:0:0:0:0/64", decoded["mesh_local_prefix"])
 
-    def test_fragment_from_dataset_only_is_partial_not_failed(self) -> None:
-        def get(method: str, url: str, **kwargs):
-            if url.endswith("/api/datasets/active"):
-                return {"result": _dataset_hex()}
-            raise TransportFailure("offline", "http_404")
-
+    def test_normal_poll_never_reads_dataset_or_diagnostics(self) -> None:
+        calls = []
+        def get(method, url, **kwargs):
+            calls.append(url)
+            if url.endswith("/api/node"):
+                return {"State": "router"}
+            raise AssertionError(url)
         fragment = fetch_otbr_fragment(OtbrClient("http://192.0.2.2", get=get))
         self.assertEqual("partial", fragment["source"]["status"])
-        self.assertEqual("Synthetic Net", fragment["network"]["name"])
-        text = json.dumps(fragment)
-        self.assertNotIn("00112233445566778899aabbccddeeff", text)
+        self.assertEqual(["http://192.0.2.2/api/node"], calls)
+
+    def test_explicit_dataset_contract_path(self) -> None:
+        def get(method, url, **kwargs):
+            self.assertEqual("http://192.0.2.2/node/dataset/active", url)
+            return _dataset_hex()
+        self.assertIsNotNone(OtbrClient("http://192.0.2.2", get=get).fetch_dataset())
 
 
 # ---------------------------------------------------------------------------
@@ -387,7 +392,7 @@ def _fragment(source_id: str, provider: str, routers=None, children=None, observ
             observed_at=observed,
             received_at=observed,
         ),
-        "network": {},
+        "network": {"id": "net-synthetic"},
         "routers": routers or [],
         "children": children or [],
         "routes": [],

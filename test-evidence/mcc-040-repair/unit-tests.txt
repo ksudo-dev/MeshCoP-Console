@@ -1,0 +1,38 @@
+test_export_is_redacted_and_changes_alias_salt (test_app.AppServerTest.test_export_is_redacted_and_changes_alias_salt) ... ok
+test_ingress_assets_and_prefix (test_app.AppServerTest.test_ingress_assets_and_prefix) ... ok
+test_two_snapshot_incidents_stay_separate (test_app.AppServerTest.test_two_snapshot_incidents_stay_separate) ... ok
+test_untrusted_peer_is_denied_by_default (test_app.AppServerTest.test_untrusted_peer_is_denied_by_default) ... ok
+test_dataset_view_shape (test_providers.AdminTest.test_dataset_view_shape) ... ok
+test_disabled_admin_refuses (test_providers.AdminTest.test_disabled_admin_refuses) ... ok
+test_joiner_add_remove_verify_by_reread (test_providers.AdminTest.test_joiner_add_remove_verify_by_reread) ... ok
+test_gl_absent_still_merges (test_providers.CorrelateTest.test_gl_absent_still_merges) ... ok
+test_mdns_name_wins_and_sources_merge (test_providers.CorrelateTest.test_mdns_name_wins_and_sources_merge) ... ok
+test_offline_and_vanished_devices_go_stale_not_dropped (test_providers.CorrelateTest.test_offline_and_vanished_devices_go_stale_not_dropped) ... ok
+test_access_denied_degrades (test_providers.GlLiveTest.test_access_denied_degrades) ... ok
+test_dataset_view_includes_credentials_for_admin_only (test_providers.GlLiveTest.test_dataset_view_includes_credentials_for_admin_only) ... ok
+test_fragment_normalizes_and_keeps_credentials_out (test_providers.GlLiveTest.test_fragment_normalizes_and_keeps_credentials_out) ... ok
+test_live_mode_no_providers (test_providers.LiveServerSmokeTest.test_live_mode_no_providers) ... ok
+test_border_router_result_aliases (test_providers.MatterLiveTest.test_border_router_result_aliases) ... ok
+test_command_round_trip_skips_banner (test_providers.MatterLiveTest.test_command_round_trip_skips_banner) ... ok
+test_nodes_normalization_builds_topology (test_providers.MatterLiveTest.test_nodes_normalization_builds_topology) ... ok
+test_fragment_shape (test_providers.MdnsTest.test_fragment_shape) ... ok
+test_registry_keyed_by_xa_with_decoded_state (test_providers.MdnsTest.test_registry_keyed_by_xa_with_decoded_state) ... ok
+test_state_bitmap_empty (test_providers.MdnsTest.test_state_bitmap_empty) ... ok
+test_dataset_tlv_decode (test_providers.OtbrTest.test_dataset_tlv_decode) ... ok
+test_explicit_dataset_contract_path (test_providers.OtbrTest.test_explicit_dataset_contract_path) ... ok
+test_normal_poll_never_reads_dataset_or_diagnostics (test_providers.OtbrTest.test_normal_poll_never_reads_dataset_or_diagnostics) ... ok
+test_authoritative_connections_survive_merge (test_repair.RepairTest.test_authoritative_connections_survive_merge) ... ok
+test_conflicting_networks_never_get_an_edge (test_repair.RepairTest.test_conflicting_networks_never_get_an_edge) ... ok
+test_direction_scope_offline_and_endpoint_contract (test_repair.RepairTest.test_direction_scope_offline_and_endpoint_contract) ... ok
+test_distinct_network_scope_does_not_merge_addresses (test_repair.RepairTest.test_distinct_network_scope_does_not_merge_addresses) ... ok
+test_empty_unsupported_failed_are_not_healthy (test_repair.RepairTest.test_empty_unsupported_failed_are_not_healthy) ... ok
+test_invalid_graph_timestamp (test_repair.RepairTest.test_invalid_graph_timestamp) ... ok
+test_non_thread_rejected_in_graph_and_cached_export (test_repair.RepairTest.test_non_thread_rejected_in_graph_and_cached_export) ... ok
+test_refresh_respects_retry_cooldown (test_repair.RepairTest.test_refresh_respects_retry_cooldown) ... ok
+test_unknown_transport_is_not_admitted (test_repair.RepairTest.test_unknown_transport_is_not_admitted) ... ok
+test_unscoped_observers_do_not_confirm_identity (test_repair.RepairTest.test_unscoped_observers_do_not_confirm_identity) ... ok
+
+----------------------------------------------------------------------
+Ran 33 tests in 0.375s
+
+OK

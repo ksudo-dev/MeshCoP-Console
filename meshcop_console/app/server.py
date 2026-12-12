@@ -69,17 +69,24 @@ def _as_int(value: object, default: int, low: int, high: int) -> int:
 class WorkbenchState:
     def __init__(self) -> None:
         options = _read_json(OPTIONS_PATH) if OPTIONS_PATH.exists() else {}
-        self.mode = str(options.get("provider_mode", "fixture"))
+        self.mode = str(options.get("provider_mode", "live"))
         if self.mode not in ("fixture", "live"):
             raise ValueError(f"Unsupported provider_mode: {self.mode}")
         self.retention = max(2, min(336, int(options.get("retention", 48))))
-        self.history_path = DATA_ROOT / "meshcop-history.json"
+        self.history_path = DATA_ROOT / f"meshcop-thread-{self.mode}-history.json"
         self.lock = Lock()
-        saved = _read_json(self.history_path) if self.history_path.exists() else None
+        legacy_path = DATA_ROOT / "meshcop-history.json"
+        read_path = self.history_path if self.history_path.exists() else legacy_path
+        saved = _read_json(read_path) if read_path.exists() else None
+        if saved and self.mode == "live":
+            saved = {**saved, "snapshots": [s for s in saved.get("snapshots", []) if s.get("fixture_mode") is False]}
         self.history = SnapshotHistory.restore(saved, self.retention)
         self.admin = self._build_admin(options)
         self._poll_counter = 0
-        self._previous_devices: list[dict] = []
+        self._last_poll = 0.0
+        self._retry_delay = 0
+        prior = self.history.snapshots[-1].get("thread", {}) if self.history.snapshots else {}
+        self._previous_devices: list[dict] = [r for kind in ("routers", "children", "stale_devices") for r in prior.get(kind, [])]
         if self.mode == "fixture":
             self._init_fixture()
         else:
@@ -111,7 +118,7 @@ class WorkbenchState:
     # -- live mode -----------------------------------------------------------
 
     def _init_live(self, options: dict) -> None:
-        self.mdns_enabled = _as_bool(_option(options, "mdns_enabled", "MCC_MDNS_ENABLED", True), True)
+        self.mdns_enabled = _as_bool(_option(options, "mdns_enabled", "MCC_MDNS_ENABLED", False), False)
         self.mdns_seconds = _as_int(_option(options, "mdns_browse_seconds", "MCC_MDNS_SECONDS", 3), 3, 1, 10)
         self.stale_after = _as_int(
             _option(options, "stale_after_seconds", "MCC_STALE_AFTER", 900), 900, 60, 86400
@@ -135,7 +142,7 @@ class WorkbenchState:
 
     def _poll_loop(self) -> None:
         while True:
-            time.sleep(self.poll_interval)
+            time.sleep(self._retry_delay or self.poll_interval)
             try:
                 with self.lock:
                     self.snapshot = self._poll_live()
@@ -157,6 +164,7 @@ class WorkbenchState:
             outcome = fetch_matter_fragment(self.matter_client)
             fragments.append(outcome["fragment"])
             matter = outcome["matter"]
+        self._last_poll = time.monotonic()
         self._poll_counter += 1
         snapshot = build_live_snapshot(
             fragments,
@@ -165,6 +173,8 @@ class WorkbenchState:
             stale_after_seconds=self.stale_after,
             previous_devices=self._previous_devices,
         )
+        failed = all(s.get("status") in ("offline", "timeout", "access_denied", "unsupported") for s in snapshot["sources"])
+        self._retry_delay = min(3600, max(self.poll_interval, self._retry_delay * 2)) if failed else self.poll_interval
         thread = snapshot.get("thread", {})
         self._previous_devices = [
             *thread.get("routers", []),
@@ -211,7 +221,7 @@ class WorkbenchState:
                     self.snapshot = self._build_fixture(self.fixture_index)
                     self.history.add(self.snapshot)
                     self._persist()
-            else:
+            elif time.monotonic() - self._last_poll >= (self._retry_delay or self.poll_interval):
                 self.snapshot = self._poll_live()
                 self.history.add(self.snapshot)
                 self._persist()

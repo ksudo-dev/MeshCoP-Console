@@ -103,9 +103,12 @@ def merge_fragments(
         if fragment.get("source")
     }
 
-    by_ext: dict[str, dict[str, Any]] = {}
+    by_ext: dict[tuple, dict[str, Any]] = {}
     unkeyed: list[dict[str, Any]] = []
-    child_exts: set[str] = set()
+    child_exts: set[tuple] = set()
+
+    def scope_key(row):
+        return row.get("network_id") or ("unscoped", row.get("source_id"))
 
     def absorb(row: dict[str, Any], *, is_child: bool) -> None:
         ext = norm_ext(row.get("ext_address"))
@@ -114,7 +117,8 @@ def merge_fragments(
             unkeyed.append(dict(row))
             return
         if is_child:
-            child_exts.add(ext)
+            child_exts.add((scope_key(row), ext))
+        ext = (scope_key(row), ext)
         base = by_ext.get(ext)
         if base is None:
             base = dict(row)
@@ -128,9 +132,9 @@ def merge_fragments(
 
     for fragment in fragments:
         for row in fragment.get("routers", []):
-            absorb(row, is_child=False)
+            absorb({**row, "network_id": row.get("network_id") or fragment.get("network", {}).get("id")}, is_child=False)
         for row in fragment.get("children", []):
-            absorb(row, is_child=True)
+            absorb({**row, "network_id": row.get("network_id") or fragment.get("network", {}).get("id")}, is_child=True)
 
     routers: list[dict[str, Any]] = []
     children: list[dict[str, Any]] = []
@@ -158,14 +162,14 @@ def merge_fragments(
         else:
             routers.append(row)
     for row in unkeyed:
-        (children if row.get("child_id") is not None else routers).append(row)
+        (children if row.get("child_id") is not None or row.get("role") in ("end_device", "sleepy_end_device") else routers).append(row)
 
     # Devices present in the previous poll but absent now are carried
     # forward once as stale, with their original last-seen time.
     if previous_devices:
         for previous in previous_devices:
             ext = norm_ext(previous.get("ext_address"))
-            if ext and ext not in seen_exts:
+            if ext and (scope_key(previous), ext) not in seen_exts:
                 carried = dict(previous)
                 carried["status"] = "stale"
                 last_seen = _parse_time(carried.get("last_seen_at") or carried.get("observed_at"))
@@ -178,7 +182,7 @@ def merge_fragments(
     for row in routers + children + stale_devices:
         ext = norm_ext(row.get("ext_address"))
         if ext:
-            id_by_ext[ext] = row.get("id")
+            id_by_ext[(scope_key(row), ext)] = row.get("id")
 
     links: list[dict[str, Any]] = []
     link_index: dict[tuple[str, str], dict[str, Any]] = {}
@@ -186,16 +190,20 @@ def merge_fragments(
         for link in fragment.get("links", []):
             from_ext = norm_ext(link.get("from_ext"))
             to_ext = norm_ext(link.get("to_ext"))
-            if not from_ext or not to_ext or from_ext == to_ext:
+            scope = link.get("network_id") or fragment.get("network", {}).get("id") or ("unscoped", fragment.get("source", {}).get("id"))
+            from_id = id_by_ext.get((scope, from_ext)) or link.get("from_id")
+            to_id = id_by_ext.get((scope, to_ext)) or link.get("to_id")
+            if not from_id or not to_id or from_id == to_id:
                 continue
-            key = tuple(sorted((from_ext, to_ext)))
+            key = (scope, from_id, to_id, link.get("source_id"))
             existing = link_index.get(key)
             if existing is None:
                 existing = {
                     "from_ext": from_ext,
                     "to_ext": to_ext,
-                    "from_id": id_by_ext.get(from_ext),
-                    "to_id": id_by_ext.get(to_ext),
+                    **link,
+                    "from_id": from_id,
+                    "to_id": to_id,
                     "source_id": fragment["source"].get("id") if fragment.get("source") else None,
                     "observed_at": link.get("observed_at"),
                 }
