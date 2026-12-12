@@ -995,7 +995,7 @@ class MeshCoPConsolePanel extends HTMLElement {
       .line { width:26px; height:3px; background:var(--green); } .line.weak { background:var(--amber); } .line.inferred { background:repeating-linear-gradient(90deg,var(--violet) 0 5px,transparent 5px 9px); }
       .nodekey { width:13px; height:13px; border-radius:50%; background:var(--blue); } .nodekey.child { background:var(--cyan); } .nodekey.matter { background:var(--violet); border-radius:4px; }
       .mapwrap { overflow:auto; background:radial-gradient(circle at center,#132843 0,#091322 68%); }
-      svg { display:block; min-width:820px; width:100%; height:auto; aspect-ratio:1120/650; }
+      svg { display:block; min-width:0; width:100%; height:auto; aspect-ratio:1120/650; }
       .zones rect { fill:rgba(14,25,42,.5); stroke:#30405b; stroke-dasharray:5 7; } .zones text { fill:#71829e; font-size:12px; font-weight:800; letter-spacing:1.5px; }
       .edge line { stroke-width:3; } .edge.strong line { stroke:var(--green); } .edge.weak line { stroke:var(--amber); } .edge.inferred line { stroke:var(--violet); stroke-dasharray:8 8; } .edge.bridge line { stroke:var(--blue); stroke-dasharray:3 6; }
       .edge rect { fill:#0c1727; stroke:#31435f; } .edge text { fill:#c4d0e1; text-anchor:middle; font-size:10px; }

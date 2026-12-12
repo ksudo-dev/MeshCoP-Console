@@ -37,7 +37,7 @@ Limits:
 - Graph assembly time does not prove radio metric freshness; metric_observed_at is unknown.
 - Existing administrator actions remain disabled by default and were not expanded or exercised on hardware.
 - Screenshot review shows some dense graph labels can overlap; this repair does not provide collision-free label layout.
-- Browser assertions cover desktop paused dragging and independent link directions, desktop/phone wheel controls, preserved paused positions, and empty live mode. Phone touch dragging and background-pan geometry were not independently asserted.
+- Browser assertions cover desktop paused dragging and independent link directions, desktop/phone wheel controls, preserved paused positions, and empty live mode. Pointer dragging and background pan passed at both widths; native touch gestures remain untested.
 - No claim of complete live topology or hardware feature parity.
 
 Rollback: discard the isolated repair branch/worktree after retaining this commit and evidence. Original main and production remain unchanged.

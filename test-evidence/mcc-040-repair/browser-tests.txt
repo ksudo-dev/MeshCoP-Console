@@ -24,9 +24,13 @@ PASS topology: zoom in updates viewport
 PASS 1440: controls stay fixed on wheel zoom
 PASS 1440: fixture has only Thread Matter nodes
 PASS 1440: paused refresh preserves positions
+PASS 1440: background pan moves only viewport
+PASS 1440: paused drag moves only selected node
 PASS 390: controls stay fixed on wheel zoom
 PASS 390: fixture has only Thread Matter nodes
 PASS 390: paused refresh preserves positions
+PASS 390: background pan moves only viewport
+PASS 390: paused drag moves only selected node
 PASS direction 0: independent inspector
 PASS direction 1: independent inspector
 PASS topology: search marks the matching node
