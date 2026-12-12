@@ -1,1 +1,1 @@
-{"description":"Browser acceptance tests for the MeshCoP Console App UI (fixture-only).","devDependencies":{"puppeteer-core":"^23.11.1"},"name":"tmw-ui-browser-tests","private":true}
+{"description":"Browser acceptance tests for the MeshCoP Console App UI (fixture-only).","devDependencies":{"puppeteer-core":"^26.1.0"},"name":"tmw-ui-browser-tests","private":true}
