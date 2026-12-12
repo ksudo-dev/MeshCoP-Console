@@ -35,6 +35,7 @@ PASS direction 0: independent inspector
 PASS direction 1: independent inspector
 PASS topology: search marks the matching node
 PASS desktop: topology node opens inspector
+PASS desktop: refit keeps every node in view
 PASS desktop: history empty before refresh
 PASS desktop: refresh advances to fixture snapshot 2
 PASS desktop: focus returns to Refresh after refresh
@@ -45,6 +46,8 @@ PASS export: joins preserved inside the export
 PASS export: success reported only after download created
 PASS phone: UI loads
 PASS phone: inspector is a bottom sheet
+PASS phone: touch opens node inspector
+PASS phone: paused touch drag keeps peer positions
 PASS admin: tab explains the disabled state when tools are off
 PASS desktop: loads with reduced motion
 PASS empty live server starts
@@ -52,5 +55,14 @@ PASS 1440: live mode has no fixture fallback
 PASS 1440: live source explicitly unsupported
 PASS 390: live mode has no fixture fallback
 PASS 390: live source explicitly unsupported
+PASS synthetic provider server starts
+PASS 1440: schema 14 inventory through ingress
+PASS 1440: keyboard inspector shows missing reverse and time basis
+PASS paused layout receives an automatic live cache update
+PASS automatic update keeps paused coordinates
+PASS read failure labels retained data
+PASS cache recovers after failed read
+PASS 390: schema 14 inventory through ingress
+PASS 390: keyboard inspector shows missing reverse and time basis
 
 ALL BROWSER CHECKS PASSED

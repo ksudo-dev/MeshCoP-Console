@@ -60,7 +60,7 @@ def build_live_snapshot(
         previous_devices=previous_devices,
     )
     sources = list(merged["sources"])
-    if matter.get("source"):
+    if matter.get("source") and not any(s.get("id") == matter["source"].get("id") for s in sources):
         sources.append(matter["source"])
     if not sources:
         sources.append({"id": "configuration", "provider": "configuration", "status": "unsupported",
@@ -69,7 +69,7 @@ def build_live_snapshot(
     primary_network = networks[0] if networks else {}
     thread_devices = [
         {**row, "network_id": row.get("network_id")}
-        for row in merged["routers"] + merged["children"]
+        for row in merged["routers"] + merged["children"] + [r for r in merged["stale_devices"] if r.get("status") == "offline"]
     ]
     correlations = correlate_thread_and_matter(thread_devices, matter.get("nodes", []))
     observed_values = [str(source.get("observed_at")) for source in sources if source.get("observed_at")]

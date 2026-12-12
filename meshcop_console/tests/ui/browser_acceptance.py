@@ -228,7 +228,7 @@ def main() -> int:
     data_root = Path(tempfile.mkdtemp(prefix="tmw-ui-data-"))
     (data_root / "options.json").write_text('{"provider_mode":"fixture","retention":4}')
     server_port = free_port()
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MCC_")}
     env.update({
         "PYTHONPATH": str(APP_ROOT),
         "MCC_DATA_ROOT": str(data_root),
@@ -462,6 +462,12 @@ def main() -> int:
         check("desktop: topology node opens inspector",
               wait_for(lambda: bool(evp("return Boolean(q('.inspector.has-record'));"))))
         key("Escape", "Escape", 27)
+        evp("panel.snapshot.observed_at='2026-12-10T20:00:00Z';panel.render();q('#zoom-reset').focus();"
+            "q('#zoom-reset').click();panel._topoHighlight(null);q('#topology-map').scrollIntoView({block:'center'});return true;")
+        check("desktop: refit keeps every node in view", evp(
+            "const frame=q('#topology-map').getBoundingClientRect();"
+            "return qa('.graph-node').every(n=>{const r=n.getBoundingClientRect();"
+            "return r.left>=frame.left && r.right<=frame.right && r.top>=frame.top && r.bottom<=frame.bottom;});"))
         shot = page.send("Page.captureScreenshot", {"format": "png"})
         (SHOT_DIR / "desktop-topology.png").write_bytes(base64.b64decode(shot["data"]))
 
@@ -509,6 +515,25 @@ def main() -> int:
             "return Boolean(el)&&getComputedStyle(el).position==='fixed';"))))
         shot = page.send("Page.captureScreenshot", {"format": "png"})
         (SHOT_DIR / "phone-inspector.png").write_bytes(base64.b64decode(shot["data"]))
+        evp("q('#inspector-close').click(); q('[data-tab=topology]').click();"
+            "if (!panel.topo.paused) q('#topo-pause').click();"
+            "q('#zoom-reset').click(); q('#topology-map').scrollIntoView({block:'center'}); return true;")
+        def touch(action, point=None):
+            page.send("Input.dispatchTouchEvent", {"type": action, "touchPoints": [point] if point else []})
+        def touch_center():
+            return evp("const p=q('.graph-node').getScreenCTM();return {x:p.e,y:p.f};")
+        first = touch_center()
+        touch("touchStart", first)
+        touch("touchEnd")
+        check("phone: touch opens node inspector", wait_for(lambda: evp("return !!q('.inspector.has-record');"), timeout=2))
+        evp("q('#inspector-close')?.click();q('#topology-map').scrollIntoView({block:'center'});return true;")
+        first = touch_center()
+        before = evp("return [...panel.topo.positions.entries()];")
+        touch("touchStart", first)
+        touch("touchMove", {"x": first["x"] + 26, "y": first["y"] + 16})
+        touch("touchEnd")
+        after = evp("return [...panel.topo.positions.entries()];")
+        check("phone: paused touch drag keeps peer positions", before[0] != after[0] and before[1:] == after[1:])
         page.send("Emulation.setTouchEmulationEnabled", {"enabled": False})
         page.send("Emulation.setDeviceMetricsOverride",
                   {"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": False})
@@ -536,6 +561,48 @@ def main() -> int:
             check(f"{width}: live source explicitly unsupported", evp("return panel.snapshot.sources[0].status==='unsupported' && panel.history.snapshots.every(s=>s.fixture_mode===false);"))
             shot = page.send("Page.captureScreenshot", {"format":"png"})
             (SHOT_DIR / f"live-empty-{width}.png").write_bytes(base64.b64decode(shot["data"]))
+        # Route synthetic server replies through the actual poll, merge, cache and ingress paths.
+        server.terminate()
+        server.wait(timeout=5)
+        (data_root / "options.json").write_text(json.dumps({"provider_mode": "live", "retention": 4,
+            "matter_server_url": "ws://example.invalid/ws", "poll_interval_seconds": 15}))
+        fake = """
+import sys, time
+sys.path.insert(0, '../tests')
+from test_repair import GRAPH, NODES
+from server import MatterServerClient
+def command(self, name, args=None):
+    if name == 'get_nodes': return NODES
+    if name == 'get_thread_border_routers': return []
+    if name == 'get_network_topology' and args == {'refresh': False}:
+        return dict(GRAPH, collected_at=int(time.time() * 1000))
+    raise AssertionError(name)
+MatterServerClient.command = command
+"""
+        server = subprocess.Popen([sys.executable, "-c", fake + script], cwd=APP_ROOT, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        check("synthetic provider server starts", wait_for(lambda: http_json(f"http://127.0.0.1:{server_port}/health").get("status") == "ok"))
+        for width, height in ((1440, 1000), (390, 844)):
+            page.send("Emulation.setDeviceMetricsOverride", {"width":width, "height":height, "deviceScaleFactor":1, "mobile":width==390})
+            page.send("Page.navigate", {"url":app_url})
+            check(f"{width}: schema 14 inventory through ingress", wait_for(lambda: evp(
+                "return panel.snapshot?.matter?.nodes.length===4 && panel.snapshot.thread.stale_devices.length===1;")))
+            evp("q('[data-tab=topology]').click();if (!panel.topo.paused) q('#topo-pause').click();return true;")
+            evp("q('.edge').focus();return true;")
+            key("Enter", "Enter", 13)
+            check(f"{width}: keyboard inspector shows missing reverse and time basis", evp(
+                "const text=q('.inspector').textContent;return text.includes('RSSI -44') && text.includes('Direction metrics unknown') && text.includes('Graph assembled');"))
+            evp("q('#inspector-close')?.click();return true;")
+            if width == 1440:
+                before = evp("return [...panel.topo.positions.entries()];")
+                initial = evp("return panel.snapshot.snapshot_id;")
+                check("paused layout receives an automatic live cache update", wait_for(
+                    lambda: evp("return panel.snapshot.snapshot_id;") != initial, timeout=34, step=0.5))
+                check("automatic update keeps paused coordinates", before == evp("return [...panel.topo.positions.entries()];"))
+                evp("panel._realCall=panel._call;panel._call=async()=>{throw Error()};return panel._syncEvidence();")
+                check("read failure labels retained data", evp("return !!q('.error') && panel.snapshot.matter.nodes.length===4;"))
+                evp("panel._call=panel._realCall;return panel._syncEvidence();")
+                check("cache recovers after failed read", evp("return !q('.error');"))
     finally:
         browser_proc.terminate()
         proxy.shutdown()

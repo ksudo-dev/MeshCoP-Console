@@ -132,14 +132,15 @@ def merge_fragments(
 
     for fragment in fragments:
         for row in fragment.get("routers", []):
-            absorb({**row, "network_id": row.get("network_id") or fragment.get("network", {}).get("id")}, is_child=False)
+            absorb({**row, "network_id": row.get("network_id", fragment.get("network", {}).get("id"))}, is_child=False)
         for row in fragment.get("children", []):
-            absorb({**row, "network_id": row.get("network_id") or fragment.get("network", {}).get("id")}, is_child=True)
+            absorb({**row, "network_id": row.get("network_id", fragment.get("network", {}).get("id"))}, is_child=True)
 
     routers: list[dict[str, Any]] = []
     children: list[dict[str, Any]] = []
     stale_devices: list[dict[str, Any]] = []
     seen_exts = set(by_ext)
+    current_ids = {r.get("id") for r in [*by_ext.values(), *unkeyed]}
     for ext, row in by_ext.items():
         row.pop("_name_provider", None)
         role = str(row.get("role", "unknown"))
@@ -162,6 +163,10 @@ def merge_fragments(
         else:
             routers.append(row)
     for row in unkeyed:
+        if row.get("is_online") is False:
+            row["status"] = "offline"
+            stale_devices.append(row)
+            continue
         (children if row.get("child_id") is not None or row.get("role") in ("end_device", "sleepy_end_device") else routers).append(row)
 
     # Devices present in the previous poll but absent now are carried
@@ -169,14 +174,24 @@ def merge_fragments(
     if previous_devices:
         for previous in previous_devices:
             ext = norm_ext(previous.get("ext_address"))
+            if previous.get("id") in current_ids or previous.get("carried_forward"):
+                continue
             if ext and (scope_key(previous), ext) not in seen_exts:
                 carried = dict(previous)
                 carried["status"] = "stale"
+                carried["carried_forward"] = True
                 last_seen = _parse_time(carried.get("last_seen_at") or carried.get("observed_at"))
                 carried["age_seconds"] = (
                     int((current - last_seen).total_seconds()) if last_seen else None
                 )
                 stale_devices.append(carried)
+
+    network_ids = {n.get("id") for n in networks}
+    for row in routers + children + stale_devices:
+        scope = row.get("network_id")
+        if scope and scope not in network_ids:
+            networks.append({"id": scope, "source_id": row.get("source_id")})
+            network_ids.add(scope)
 
     id_by_ext = {}
     for row in routers + children + stale_devices:
@@ -190,12 +205,12 @@ def merge_fragments(
         for link in fragment.get("links", []):
             from_ext = norm_ext(link.get("from_ext"))
             to_ext = norm_ext(link.get("to_ext"))
-            scope = link.get("network_id") or fragment.get("network", {}).get("id") or ("unscoped", fragment.get("source", {}).get("id"))
+            scope = link.get("network_id", fragment.get("network", {}).get("id")) or ("unscoped", fragment.get("source", {}).get("id"))
             from_id = id_by_ext.get((scope, from_ext)) or link.get("from_id")
             to_id = id_by_ext.get((scope, to_ext)) or link.get("to_id")
             if not from_id or not to_id or from_id == to_id:
                 continue
-            key = (scope, from_id, to_id, link.get("source_id"))
+            key = (scope, from_id, to_id, link.get("source_id") or fragment["source"].get("id"))
             existing = link_index.get(key)
             if existing is None:
                 existing = {
@@ -214,13 +229,13 @@ def merge_fragments(
                     existing[field] = link[field]
     links = [link for link in links if link.get("from_id") and link.get("to_id")]
 
-    border_routers: dict[str, dict[str, Any]] = {}
+    border_routers: dict[tuple, dict[str, Any]] = {}
     for fragment in fragments:
         for entry in fragment.get("border_routers", []):
             ext = norm_ext(entry.get("ext_address"))
             if not ext:
                 continue
-            key = ext.replace(":", "")
+            key = (entry.get("ext_pan_id"), ext)
             current_entry = border_routers.get(key)
             if current_entry is None:
                 border_routers[key] = dict(entry)

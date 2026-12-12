@@ -20,12 +20,12 @@ Fixture mode does not contact a router, Thread network, Matter Server, or Matter
 
 **Live mode** (`provider_mode: live`) polls read-only providers and correlates scoped network identities and extended addresses:
 
-- **mDNS** — browses `_meshcop._udp` and `_trel._udp` for border routers and friendly names.
-- **Matter Server** — cached topology, border routers, and reported Thread attributes over its WebSocket API. Normal polling does not force refresh or request diagnostic radio collection.
-- **OTBR** — passive node inventory over the OTBR REST API. Dataset reads remain explicit administrator actions; ordinary polls never request a dataset.
-- **GL.iNet S200** (optional, off by default) — status, neighbor, child, leader, and backbone-router data over its JSON-RPC API.
+- **mDNS** browses `_meshcop._udp` and `_trel._udp` for border-router advertisements.
+- **Matter Server** supplies cached topology, border routers, and reported Thread attributes over its WebSocket API. Normal polling does not force refresh or request diagnostic radio collection.
+- **OTBR** provides passive node inventory over the OTBR REST API. Dataset reads remain explicit administrator actions.
+- **GL.iNet S200** can supply router, child and neighbor observations over JSON-RPC. This provider is off by default.
 
-Every source is independently optional. A source that is absent or unreachable shows as missing in the UI; it never fails the App. Devices that stop reporting move to a stale/offline group instead of disappearing.
+If no provider is configured, the App shows an unsupported configuration. A failed Matter inventory request can still leave a usable graph. The link inspector shows unknown for any direction without measurements.
 
 The topology is interactive: a physics layout with pause/resume, node dragging, pan and zoom, node search, hover link highlighting with RSSI / LQI / path-cost labels, and role shapes with leader, border-router, and Matter badges.
 

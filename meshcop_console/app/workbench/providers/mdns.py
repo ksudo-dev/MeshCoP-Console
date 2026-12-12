@@ -303,10 +303,9 @@ def normalize_mdns_registry(
     network: dict[str, Any] = {}
     for entry in registry.values():
         state = entry.get("state_bitmap") or {}
-        role = state.get("thread_role") or "router"
-        if role in ("disabled", "child"):
-            role = "router"  # a border agent is at least router-capable
+        role = state.get("thread_role") or "unknown"
         row = {
+            "network_id": f"net-{entry['ext_pan_id']}" if entry.get("ext_pan_id") else None,
             "id": f"br-{entry['ext_hex']}",
             "router_id": None,
             "rloc16": None,
@@ -320,7 +319,7 @@ def normalize_mdns_registry(
             "addresses": entry.get("addresses") or [],
             "source_id": source_id,
             "observed_at": observed,
-            "status": "ok",
+            "status": "unknown",
         }
         routers.append(row)
         border_routers.append({**entry, "source_id": source_id, "observed_at": observed})

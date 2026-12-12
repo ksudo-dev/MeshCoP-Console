@@ -100,6 +100,12 @@ def correlate_thread_and_matter(
 ) -> list[dict[str, Any]]:
     correlations: list[dict[str, Any]] = []
     claimed_thread_ids: set[str] = set()
+    claims = {}
+    for row in matter_nodes:
+        if row.get("transport") == "thread":
+            identity = (row.get("thread_network_id"), row.get("thread_ext_address"))
+            owner = (row.get("fabric_index"), row.get("epoch"), row.get("node_id") or row["id"])
+            claims.setdefault(identity, set()).add(owner)
     for matter in matter_nodes:
         ext_address = matter.get("thread_ext_address")
         network_id = matter.get("thread_network_id")
@@ -131,7 +137,7 @@ def correlate_thread_and_matter(
                     "candidate_thread_ids": [row["id"] for row in candidates],
                 }
             )
-        elif len(candidates) == 1 and candidates[0]["id"] not in claimed_thread_ids:
+        elif len(candidates) == 1 and len(claims[network_id, ext_address]) == 1:
             match = candidates[0]
             claimed_thread_ids.add(match["id"])
             correlations.append(
@@ -143,7 +149,7 @@ def correlate_thread_and_matter(
                     "reason": "Exact scoped Thread identity",
                 }
             )
-        elif len(candidates) > 1 or (candidates and candidates[0]["id"] in claimed_thread_ids):
+        elif candidates:
             correlations.append(
                 {
                     "matter_id": matter["id"],

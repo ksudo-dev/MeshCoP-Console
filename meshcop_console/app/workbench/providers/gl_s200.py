@@ -104,7 +104,7 @@ def _normalize_child(value: Any, source_id: str, observed_at: str) -> dict[str, 
     sleepy = safe.get("sleepy")
     if sleepy is None:
         mode = str(safe.get("mode") or "")
-        sleepy = "r" not in mode.lower()
+        sleepy = "r" not in mode.lower() if mode and set(mode.lower()) <= set("rdn-") else None
     return {
         "id": f"child-{child_id}-{str(ext_address).lower()}",
         "child_id": child_id,
@@ -112,7 +112,7 @@ def _normalize_child(value: Any, source_id: str, observed_at: str) -> dict[str, 
         "ext_address": str(ext_address).lower(),
         "parent_id": f"router-{parent}" if parent is not None else None,
         "mode": safe.get("mode") or "unknown",
-        "sleepy": bool(sleepy),
+        "sleepy": sleepy if isinstance(sleepy, bool) else None,
         "timeout": optional_int(safe.get("timeout")),
         "poll_period": optional_int(safe.get("poll_period")),
         "age": optional_int(safe.get("age")),

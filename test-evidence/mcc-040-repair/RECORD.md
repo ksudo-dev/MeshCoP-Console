@@ -5,7 +5,7 @@ Branch: codex/mcc-040-repair
 Execution: authorized spare Linux workstation. No production endpoints contacted.
 
 Baseline: 22 unittest cases passed; existing Python Chromium acceptance passed.
-Final: 33 unittest cases passed; expanded Python Chromium acceptance passed at 1440x1000 and 390x844.
+Final: 42 unittest cases passed. All 66 Python Chromium checks passed at 1440x1000 and 390x844.
 Commands:
 - python3 -m unittest discover -s meshcop_console/tests -v
 - python3 meshcop_console/tests/ui/browser_acceptance.py
@@ -30,14 +30,15 @@ Changes:
 
 Limits:
 - No installed-app or live GL-S200, OTBR, Matter Server verification.
-- No container build, deployment, push, restart or network mutations.
+- No container build, deployment, restart or network mutations.
 - Python browser suite ran; JavaScript/Puppeteer variant did not run.
 - Full get_thread_diagnostics batches are not requested: upstream documents background radio collection even without force. Cached graph evidence and node diagnostic attributes are retained; full batches need an explicitly authorized collection design.
 - OTBR neighbor/route collection remains unsupported in ordinary passive polling.
 - Graph assembly time does not prove radio metric freshness; metric_observed_at is unknown.
 - Existing administrator actions remain disabled by default and were not expanded or exercised on hardware.
 - Screenshot review shows some dense graph labels can overlap; this repair does not provide collision-free label layout.
-- Browser assertions cover desktop paused dragging and independent link directions, desktop/phone wheel controls, preserved paused positions, and empty live mode. Pointer dragging and background pan passed at both widths; native touch gestures remain untested.
+- Chromium exercised touch emulation, paused drag, refit, keyboard inspection, cache refresh, failure and recovery. The schema 14 test substitutes synthetic replies at the Matter command boundary and uses real App HTTP routes through a loopback proxy. Physical touch devices and the live WebSocket service remain untested.
+- Independent provider retries, mixed-history restart, OTBR node inventory, duplicate node claims and HTTP 403 checks passed. A local diff check failed while screenshots were being written. After the suite finished, git diff --check and git fsck --no-dangling passed.
 - No claim of complete live topology or hardware feature parity.
 
-Rollback: discard the isolated repair branch/worktree after retaining this commit and evidence. Original main and production remain unchanged.
+Rollback: leave the review branch unmerged. The installed App and main branch are unchanged.

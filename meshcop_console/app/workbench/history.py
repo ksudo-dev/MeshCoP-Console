@@ -13,15 +13,15 @@ class SnapshotHistory:
 
     @property
     def snapshots(self) -> list[dict[str, Any]]:
-        return [thread_snapshot(s) for s in self._snapshots]
+        return deepcopy(self._snapshots)
 
     @property
     def incidents(self) -> list[dict[str, Any]]:
-        return thread_incidents(self._incidents, self.snapshots)
+        return thread_incidents(self._incidents, self._snapshots)
 
     def add(self, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
         snapshot = thread_snapshot(snapshot)
-        previous = self.snapshots[-1] if self._snapshots else None
+        previous = self._snapshots[-1] if self._snapshots else None
         created = diff_snapshots(previous, snapshot) if previous else []
         self._snapshots.append(deepcopy(snapshot))
         self._snapshots = self._snapshots[-self.retention :]
@@ -40,13 +40,13 @@ class SnapshotHistory:
     def restore(cls, data: Any, default_retention: int = 48) -> "SnapshotHistory":
         if not isinstance(data, dict):
             return cls(default_retention)
-        history = cls(int(data.get("retention") or default_retention))
+        history = cls(min(336, default_retention))
         snapshots = data.get("snapshots")
         incidents = data.get("incidents")
         if isinstance(snapshots, list):
-            history._snapshots = deepcopy(snapshots[-history.retention :])
+            history._snapshots = [thread_snapshot(s) for s in snapshots[-history.retention :] if isinstance(s, dict)]
         if isinstance(incidents, list):
-            history._incidents = deepcopy(incidents[-history.retention * 8 :])
+            history._incidents = thread_incidents(incidents[-history.retention * 8 :], history._snapshots)
         return history
 
 
@@ -67,7 +67,9 @@ def diff_snapshots(
     new_children = _index(current.get("thread", {}).get("children", []))
     for child_id, child in new_children.items():
         old = old_children.get(child_id)
-        if old and old.get("parent_id") != child.get("parent_id"):
+        if (old and old.get("parent_id") and child.get("parent_id")
+                and old.get("network_id") == child.get("network_id")
+                and old.get("parent_id") != child.get("parent_id")):
             incidents.append(
                 {
                     "id": f"{snapshot_id}-parent-{child_id}",
@@ -87,7 +89,11 @@ def diff_snapshots(
     new_matter = _index(current.get("matter", {}).get("nodes", []))
     for matter_id, node in new_matter.items():
         old = old_matter.get(matter_id)
-        if old and old.get("available") is True and node.get("available") is False:
+        if not old or node.get("endpoint", 0) != 0:
+            continue
+        if any(old.get(k) != node.get(k) for k in ("epoch", "fabric_index", "thread_network_id", "thread_ext_address")):
+            continue
+        if old.get("available") is True and node.get("available") is False:
             incidents.append(
                 {
                     "id": f"{snapshot_id}-matter-{matter_id}",

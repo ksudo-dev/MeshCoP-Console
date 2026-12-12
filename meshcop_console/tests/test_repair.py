@@ -130,3 +130,136 @@ class RepairTest(unittest.TestCase):
             {"id": source, "source_id": source, "ext_address": "0200000000000001"}]}
             for source in ("observer-a", "observer-b")]
         self.assertEqual(2, len(merge_fragments(fragments)["routers"]))
+
+    def test_graph_and_border_discovery_survive_inventory_failure(self):
+        class Client:
+            def command(self, command, args=None):
+                if command == "get_nodes":
+                    raise TransportFailure("timeout", "do not retain this")
+                if command == "get_network_topology":
+                    return GRAPH
+                if command == "get_thread_border_routers":
+                    return [{"extAddressHex": "0200000000000009", "extendedPanIdHex": "1122334455667788",
+                             "hostname": "PRIVATE_LABEL", "sources": ["meshcop"]}]
+                raise AssertionError(command)
+        outcome = fetch_matter_fragment(Client())
+        snapshot = build_live_snapshot([outcome["fragment"]], outcome["matter"], "live-1")
+        self.assertEqual(1, len(snapshot["sources"]))
+        self.assertEqual("partial", snapshot["sources"][0]["status"])
+        self.assertEqual(2, len(snapshot["thread"]["links"]))
+        self.assertEqual(1, len(snapshot["thread"]["border_routers"]))
+        self.assertNotIn("PRIVATE_LABEL", json.dumps(snapshot))
+        self.assertNotIn("do not retain", json.dumps(snapshot))
+        bundle = sanitized_export(snapshot, [])
+        self.assertEqual(bundle["links"][0]["from_id"], bundle["links"][1]["to_id"])
+        self.assertNotIn("graph-1", json.dumps(bundle))
+        self.assertIsNone(bundle["links"][1]["path_cost"])
+
+    def test_fallback_thread_interface_and_numeric_neighbor_tags(self):
+        rows = [{"node_id": 1, "available": False, "attributes": {
+            "0/51/0": [{"4": "AgAAAAAAAAE=", "7": 4}], "0/53/1": 5,
+            "0/53/4": 0x1122334455667788, "0/53/63": 42,
+            "0/53/7": [{"0": "AgAAAAAAAAI=", "5": 0, "7": -78}], "0/53/8": [{"0": "AgAAAAAAAAI=", "4": 2}]}}]
+        snapshot = normalize_nodes_result(rows, STAMP)
+        self.assertEqual("02:00:00:00:00:00:00:01", snapshot["matter"]["nodes"][0]["thread_ext_address"])
+        self.assertEqual("offline", snapshot["matter"]["nodes"][0]["status"])
+        link = snapshot["links"][0]
+        self.assertEqual((0, -78, 2), (link["lqi"], link["rssi_last"], link["path_cost"]))
+        self.assertEqual("02:00:00:00:00:00:00:02", link["from_ext"])
+        self.assertEqual("02:00:00:00:00:00:00:01", link["to_ext"])
+
+    def test_mixed_transport_never_admitted_from_diagnostic_cluster(self):
+        row = {"node_id": 1, "attributes": {"0/53/4": 42, "0/53/1": 5}}
+        self.assertEqual([], normalize_nodes_result([row], STAMP)["matter"]["nodes"])
+        row["attributes"]["0/49/65532"] = 2
+        graph = copy.deepcopy(GRAPH)
+        graph["nodes"][0]["network_type"] = "wifi"
+        denied = normalize_nodes_result([row], STAMP, graph)
+        self.assertEqual([], denied["matter"]["nodes"])
+        self.assertEqual([], denied["routers"])
+        snapshot = {"thread": {"routers": [{"kind": "wifi_ap", "id": "DENIED"}, {"id": "DENIED"}],
+                               "links": [{"from_id": "DENIED", "to_id": "DENIED"}], "aps": ["DENIED"]},
+                    "matter": {"nodes": [], "aps": ["DENIED"]}, "wifi_aps": ["DENIED"],
+                    "correlations": [{"thread_id": "DENIED"}]}
+        restored = SnapshotHistory.restore({"snapshots": [snapshot]})
+        self.assertNotIn("DENIED", json.dumps(restored._snapshots))
+        self.assertNotIn("DENIED", json.dumps(restored.serialize()))
+
+    def test_endpoints_share_one_owner_but_competing_claims_are_ambiguous(self):
+        from workbench.providers.matter import correlate_thread_and_matter
+        nodes = normalize_nodes_result(NODES, STAMP, GRAPH)["matter"]["nodes"][:3]
+        routers = normalize_topology_result(GRAPH, STAMP)[0]
+        matches = correlate_thread_and_matter(routers, nodes)
+        self.assertEqual(["matched"] * 3, [r["status"] for r in matches])
+        nodes.append({**nodes[0], "node_id": "44", "id": "matter-44-ep-0"})
+        conflicts = correlate_thread_and_matter(routers, nodes)
+        self.assertEqual(["ambiguous"] * 4, [r["status"] for r in conflicts if r["matter_id"]])
+
+    def test_scope_missing_or_conflicting_never_becomes_a_join(self):
+        from workbench.correlate import merge_fragments
+        graph = copy.deepcopy(GRAPH)
+        del graph["nodes"][1]["ext_pan_id"]
+        routers, children, links = normalize_topology_result(graph, STAMP)
+        merged = merge_fragments([{"network": {"id": "net-primary"}, "routers": routers,
+                                   "children": children, "links": links, "source": {"id": "matter-server"}}])
+        self.assertIsNone(next(r for r in merged["stale_devices"] if r["id"] == "graph-2")["network_id"])
+        rows = copy.deepcopy(NODES)
+        rows[0]["attributes"]["0/53/4"] = 0x8877665544332211
+        self.assertIsNone(normalize_nodes_result(rows, STAMP, GRAPH)["matter"]["nodes"][0]["thread_ext_address"])
+
+    def test_retry_is_independent_and_does_not_retain_exception_payloads(self):
+        import server
+        from unittest.mock import Mock, patch
+        state = server.WorkbenchState.__new__(server.WorkbenchState)
+        state._backoff, state.poll_interval = {}, 30
+        broken = Mock(side_effect=ValueError("PRIVATE_DATA"))
+        good = Mock(return_value={"source": {"id": "good", "status": "ok"}})
+        with patch("server.time.monotonic", return_value=0) as clock:
+            for instant in (0, 30, 60):
+                clock.return_value = instant
+                outcome = state._read_source("bad", "otbr", broken)
+                state._read_source("good", "mdns", good)
+                self.assertNotIn("PRIVATE_DATA", json.dumps(outcome))
+        self.assertEqual(2, broken.call_count)
+        self.assertEqual(3, good.call_count)
+        self.assertEqual(120, outcome["source"]["retry_seconds"])
+
+    def test_otbr_json_api_inventory_is_passive_and_preserves_zero(self):
+        from workbench.providers.otbr import OtbrClient, fetch_otbr_fragment
+        def get(method, url, **kwargs):
+            self.assertEqual(("GET", "http://example.invalid/api/node"), (method, url))
+            return {"data": {"attributes": {"routerId": 0, "extAddress": "0200000000000009",
+                    "extPanId": "AABBCCDDEEFF0011", "leaderData": {"partitionId": 0, "leaderRouterId": 0}}}}
+        fragment = fetch_otbr_fragment(OtbrClient("http://example.invalid", get=get))
+        self.assertEqual("net-aabbccddeeff0011", fragment["network"]["id"])
+        self.assertEqual(0, fragment["network"]["partition_id"])
+        self.assertEqual(0, fragment["routers"][0]["router_id"])
+
+    def test_restart_separates_demo_and_live_and_preserves_legacy_file(self):
+        import server
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            options, legacy = folder / "options.json", folder / "meshcop-history.json"
+            legacy.write_text(json.dumps({"snapshots": [
+                {"fixture_mode": True, "snapshot_id": "fixture-1", "thread": {}, "matter": {}},
+                {"fixture_mode": False, "snapshot_id": "live-9", "thread": {}, "matter": {}}
+            ]}))
+            before = legacy.read_bytes()
+            with patch.object(server, "OPTIONS_PATH", options), patch.object(server, "DATA_ROOT", folder), patch.dict(server.os.environ, {}, clear=True):
+                for mode in ("live", "fixture"):
+                    options.write_text(json.dumps({"provider_mode": mode}))
+                    state = server.WorkbenchState()
+                    snapshots = state.history_bundle()["snapshots"]
+                    self.assertEqual([mode == "fixture"], [s["fixture_mode"] for s in snapshots])
+                    if mode == "live":
+                        self.assertEqual("live-10", state.current()["snapshot_id"])
+                        self.assertFalse(hasattr(state, "_poller"))
+            self.assertEqual(before, legacy.read_bytes())
+
+    def test_unknown_parent_is_not_a_move(self):
+        from workbench.history import diff_snapshots
+        old = {"thread": {"children": [{"id": "child", "parent_id": "a"}]}}
+        new = {"thread": {"children": [{"id": "child", "parent_id": None}]}}
+        self.assertEqual([], diff_snapshots(old, new))

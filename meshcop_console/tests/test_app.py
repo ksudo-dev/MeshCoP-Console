@@ -87,6 +87,26 @@ class AppServerTest(unittest.TestCase):
         self.assertEqual(first["children"][0]["id"], first["correlations"][0]["thread_id"])
 
     def test_untrusted_peer_is_denied_by_default(self) -> None:
+        import sys
+        import threading
+        from unittest.mock import patch
+        sys.path.insert(0, str(APP_ROOT))
+        import server
+        with patch.object(server, "DEV_ALLOW_LOCAL", False), patch.object(server, "TRUSTED_PROXY", "192.0.2.1"):
+            with server.WorkbenchServer(("127.0.0.1", 0), object()) as http:
+                worker = threading.Thread(target=http.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+                worker.start()
+                try:
+                    for path in ("api/snapshot", "api/history", "api/export", "api/refresh"):
+                        with self.assertRaises(HTTPError) as error:
+                            _request(f"http://127.0.0.1:{http.server_port}/{path}",
+                                     "POST" if path.endswith("refresh") else "GET",
+                                     {"X-Forwarded-For": "192.0.2.1"})
+                        self.assertEqual(403, error.exception.code)
+                        error.exception.close()
+                finally:
+                    http.shutdown()
+                    worker.join()
         source = (APP_ROOT / "server.py").read_text()
         self.assertIn('MCC_TRUSTED_PROXY", "172.30.32.2"', source)
         self.assertIn("ingress_proxy_required", source)

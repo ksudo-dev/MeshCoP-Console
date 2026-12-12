@@ -78,11 +78,18 @@ class WorkbenchState:
         legacy_path = DATA_ROOT / "meshcop-history.json"
         read_path = self.history_path if self.history_path.exists() else legacy_path
         saved = _read_json(read_path) if read_path.exists() else None
-        if saved and self.mode == "live":
-            saved = {**saved, "snapshots": [s for s in saved.get("snapshots", []) if s.get("fixture_mode") is False]}
+        if isinstance(saved, dict):
+            snapshots = [s for s in saved.get("snapshots", []) if isinstance(s, dict)
+                         and s.get("fixture_mode") is (self.mode == "fixture")]
+            # Mixed legacy histories can reuse subject ids between modes.
+            if len(snapshots) != len(saved.get("snapshots", [])):
+                saved = {"snapshots": snapshots, "incidents": []}
         self.history = SnapshotHistory.restore(saved, self.retention)
         self.admin = self._build_admin(options)
-        self._poll_counter = 0
+        self._poll_counter = max((int(s["snapshot_id"][5:]) for s in self.history.snapshots
+                                  if str(s.get("snapshot_id", "")).startswith("live-")
+                                  and str(s["snapshot_id"])[5:].isdigit()), default=0)
+        self._backoff = {}
         self._last_poll = 0.0
         self._retry_delay = 0
         prior = self.history.snapshots[-1].get("thread", {}) if self.history.snapshots else {}
@@ -135,6 +142,8 @@ class WorkbenchState:
         self.otbr_client = OtbrClient(otbr_url) if otbr_url else None
         self.gl_client = GlRpcClient(gl_url, sid=gl_sid) if (gl_enabled and gl_url) else None
         self.snapshot = self._poll_live()
+        if not any((self.matter_client, self.gl_client, self.otbr_client, self.mdns_enabled)):
+            return
         self.history.add(self.snapshot)
         self._persist()
         self._poller = threading.Thread(target=self._poll_loop, daemon=True, name="mcc-poller")
@@ -145,25 +154,49 @@ class WorkbenchState:
             time.sleep(self._retry_delay or self.poll_interval)
             try:
                 with self.lock:
+                    if time.monotonic() - self._last_poll < self.poll_interval:
+                        continue
                     self.snapshot = self._poll_live()
                     self.history.add(self.snapshot)
                     self._persist()
-            except Exception:  # noqa: BLE001 - a failed poll must not kill the loop
-                continue
+            except Exception:
+                with self.lock:
+                    self.snapshot["sources"] = [{**s, "status": "last_known", "detail": "Poll or storage failed"}
+                                                for s in self.snapshot["sources"]]
+
+    def _read_source(self, name, provider, fetch):
+        now = time.monotonic()
+        retry_at, delay, last = self._backoff.get(name, (0, self.poll_interval, None))
+        if now < retry_at:
+            return deepcopy(last)
+        try:
+            outcome = fetch()
+        except Exception:
+            # Keep the other providers usable and keep raw exception payloads out of history.
+            outcome = {"source": {"id": name, "provider": provider, "status": "malformed",
+                                  "detail": "Provider read failed", "observed_at": None}}
+        source = outcome.get("fragment", outcome)["source"]
+        if source["status"] in ("offline", "timeout", "access_denied", "unsupported", "malformed"):
+            delay = min(3600, 2 * delay)
+            source["retry_seconds"] = delay
+            self._backoff[name] = (time.monotonic() + delay, delay, deepcopy(outcome))
+        else:
+            self._backoff.pop(name, None)
+        return outcome
 
     def _poll_live(self) -> dict:
         fragments = []
         if self.mdns_enabled:
-            fragments.append(fetch_mdns_fragment(duration=float(self.mdns_seconds)))
+            fragments.append(self._read_source("mdns", "mdns", lambda: fetch_mdns_fragment(duration=float(self.mdns_seconds))))
         if self.otbr_client is not None:
-            fragments.append(fetch_otbr_fragment(self.otbr_client))
+            fragments.append(self._read_source("otbr", "otbr", lambda: fetch_otbr_fragment(self.otbr_client)))
         if self.gl_client is not None:
-            fragments.append(fetch_gl_fragment(self.gl_client))
+            fragments.append(self._read_source("gl-s200", "gl_s200", lambda: fetch_gl_fragment(self.gl_client)))
         matter = {"source": None, "nodes": []}
         if self.matter_client is not None:
-            outcome = fetch_matter_fragment(self.matter_client)
-            fragments.append(outcome["fragment"])
-            matter = outcome["matter"]
+            outcome = self._read_source("matter-server", "matter_server", lambda: fetch_matter_fragment(self.matter_client))
+            fragments.append(outcome.get("fragment", outcome))
+            matter = outcome.get("matter", matter)
         self._last_poll = time.monotonic()
         self._poll_counter += 1
         snapshot = build_live_snapshot(
@@ -173,8 +206,7 @@ class WorkbenchState:
             stale_after_seconds=self.stale_after,
             previous_devices=self._previous_devices,
         )
-        failed = all(s.get("status") in ("offline", "timeout", "access_denied", "unsupported") for s in snapshot["sources"])
-        self._retry_delay = min(3600, max(self.poll_interval, self._retry_delay * 2)) if failed else self.poll_interval
+        self._retry_delay = self.poll_interval
         thread = snapshot.get("thread", {})
         self._previous_devices = [
             *thread.get("routers", []),
@@ -221,7 +253,7 @@ class WorkbenchState:
                     self.snapshot = self._build_fixture(self.fixture_index)
                     self.history.add(self.snapshot)
                     self._persist()
-            elif time.monotonic() - self._last_poll >= (self._retry_delay or self.poll_interval):
+            elif self.snapshot.get("sources", [{}])[0].get("id") != "configuration" and time.monotonic() - self._last_poll >= (self._retry_delay or self.poll_interval):
                 self.snapshot = self._poll_live()
                 self.history.add(self.snapshot)
                 self._persist()
@@ -233,7 +265,7 @@ class WorkbenchState:
 
     def export(self) -> dict:
         with self.lock:
-            return sanitized_export(self.snapshot, self.history.incidents)
+            return sanitized_export(self.snapshot, self.history.incidents, history=self.history.snapshots)
 
 
 def _safe_base_path(value: str | None) -> str:

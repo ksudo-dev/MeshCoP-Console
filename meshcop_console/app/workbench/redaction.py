@@ -22,8 +22,6 @@ SOURCE_FIELDS = {
     "confidence",
     "raw_field_version",
     "age_seconds",
-    "detail",
-    "capabilities",
     "firmware",
     "thread_version",
     "server_version",
@@ -64,12 +62,8 @@ MATTER_FIELDS = {
     "vendor_id",
     "product_id",
     "software_version",
-    "device_type",
     "transport",
     "ha_area_id",
-    "last_event",
-    "clusters",
-    "attribute_errors",
     "source_id",
     "observer_id",
     "source_method",
@@ -93,7 +87,6 @@ INCIDENT_FIELDS = {
     "severity",
     "observed_at",
     "subject_id",
-    "summary",
     "before",
     "after",
     "confidence",
@@ -121,7 +114,7 @@ def _identity_namespace(kind: str, key: str, value: Any, row: dict[str, Any]) ->
             "matter": "matter",
             "incident": "incident",
         }.get(kind, kind)
-    if key in {"parent_id", "thread_id"}:
+    if key in {"parent_id", "thread_id", "from_id", "to_id"}:
         return "thread"
     if key == "matter_id":
         return "matter"
@@ -156,6 +149,8 @@ def _pseudonymize_row(
     for key in (
         "id",
         "parent_id",
+        "from_id",
+        "to_id",
         "source_id",
         "observer_id",
         "source_epoch",
@@ -172,7 +167,8 @@ def _pseudonymize_row(
             )
     for key in ("before", "after"):
         if key in clean and isinstance(clean[key], str) and (
-            clean[key].startswith("router-")
+            row.get("kind") == "thread_parent_change"
+            or clean[key].startswith("router-")
             or clean[key].startswith("child-")
             or clean[key].startswith("matter-")
         ):
@@ -187,11 +183,12 @@ def _pseudonymize_row(
 
 
 def sanitized_export(
-    snapshot: dict[str, Any], incidents: list[dict[str, Any]], *, salt: bytes | None = None
+    snapshot: dict[str, Any], incidents: list[dict[str, Any]], *, salt: bytes | None = None,
+    history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from .scope import thread_snapshot, thread_incidents
     snapshot = thread_snapshot(snapshot)
-    incidents = thread_incidents(incidents, [snapshot])
+    incidents = thread_incidents(incidents, [snapshot, *(thread_snapshot(s) for s in history or [])])
     bundle_salt = salt or token_bytes(32)
     thread = snapshot.get("thread", {})
     matter = snapshot.get("matter", {})
@@ -218,6 +215,16 @@ def sanitized_export(
         "children": [
             _pseudonymize_row(row, THREAD_ROW_FIELDS, "child", bundle_salt)
             for row in thread.get("children", [])
+        ],
+        "stale_devices": [
+            _pseudonymize_row(row, THREAD_ROW_FIELDS, "router", bundle_salt)
+            for row in thread.get("stale_devices", [])
+        ],
+        "links": [
+            _pseudonymize_row(row, {"from_id", "to_id", "source_id", "observed_at", "timestamp_kind",
+                                    "strength", "rssi_last", "rssi_mean", "lqi", "link_margin", "path_cost"},
+                              "link", bundle_salt)
+            for row in thread.get("links", [])
         ],
         "matter": [
             _pseudonymize_row(row, MATTER_FIELDS, "matter", bundle_salt)

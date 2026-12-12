@@ -10,12 +10,12 @@ const display = (value, suffix = "") => value === null || value === undefined ||
   : `${value}${suffix}`;
 
 const statusLabel = (status) => ({
-  ok: "Healthy evidence",
+  ok: "Reported",
   matched: "Verified match",
   ambiguous: "Ambiguous",
   unmapped: "Unmapped",
   thread_only: "Thread only",
-  offline: "Offline source",
+  offline: "Offline",
   stale: "Stale evidence",
   partial: "Partial evidence",
   last_known: "Last known",
@@ -86,9 +86,13 @@ class MeshCoPConsolePanel extends HTMLElement {
     this.addEventListener("keydown", this._onKeyDown);
     this.render();
     this._maybeLoad();
+    this._timer = setInterval(() => this._syncEvidence(), 15000);
   }
 
   disconnectedCallback() {
+    clearInterval(this._timer);
+    cancelAnimationFrame(this.topo.raf);
+    this.topo.raf = null;
     this.removeEventListener("keydown", this._onKeyDown);
   }
 
@@ -139,6 +143,34 @@ class MeshCoPConsolePanel extends HTMLElement {
     }
   }
 
+  async _syncEvidence() {
+    const busy = () => !this.isConnected || document.hidden || this.tab === "admin" ||
+      this.topo.drag || this.topo.pan || this._refreshing;
+    if (busy() || this._syncing || !this.snapshot || this.snapshot.fixture_mode) return;
+    this._syncing = true;
+    const previous = this.snapshot;
+    try {
+      const next = await this._call("meshcop_console/snapshot");
+      if (next.fixture_mode !== false) throw new Error("Live data unavailable");
+      const changed = JSON.stringify(previous) !== JSON.stringify(next);
+      if (!changed && !this._syncError) return;
+      const history = changed ? await this._call("meshcop_console/history") : this.history;
+      if (busy() || this.snapshot !== previous) return;
+      this.snapshot = next;
+      this.history = history;
+      this._syncError = false;
+      this._statusMessage = this._summarize("Updated");
+      this.render();
+    } catch {
+      if (!busy() && this.snapshot === previous && !this._syncError) {
+        this._syncError = true;
+        this.render();
+      }
+    } finally {
+      this._syncing = false;
+    }
+  }
+
   _summarize(verb) {
     if (!this.snapshot || this.snapshot.error) return "";
     const routers = this.snapshot.thread?.routers?.length || 0;
@@ -149,12 +181,16 @@ class MeshCoPConsolePanel extends HTMLElement {
   }
 
   async refreshEvidence() {
+    if (this._refreshing) return;
+    this._refreshing = true;
     const entryId = this._config.entry_id;
     const button = this.shadowRoot.getElementById("refresh");
     if (button) { button.disabled = true; button.textContent = "Refreshing…"; }
     try {
-      this.snapshot = await this._call("meshcop_console/refresh", { entry_id: entryId });
+      const next = await this._call("meshcop_console/refresh", { entry_id: entryId });
       this.history = await this._call("meshcop_console/history", { entry_id: entryId });
+      this.snapshot = next;
+      this._syncError = false;
       this._statusMessage = this._summarize("Refreshed to");
       this.render();
       // The button disables itself while the reload runs, which drops
@@ -162,9 +198,11 @@ class MeshCoPConsolePanel extends HTMLElement {
       // to the control that started the refresh explicitly.
       queueMicrotask(() => this.shadowRoot.getElementById("refresh")?.focus({ preventScroll: true }));
     } catch (error) {
-      this.snapshot = { error: String(error) };
+      this._syncError = true;
       this.render();
       queueMicrotask(() => this.shadowRoot.getElementById("refresh")?.focus({ preventScroll: true }));
+    } finally {
+      this._refreshing = false;
     }
   }
 
@@ -275,7 +313,7 @@ class MeshCoPConsolePanel extends HTMLElement {
   }
 
   select(kind, id) {
-    this.selected = { kind, id };
+    this.selected = { kind, id, edgeKey: kind === "edge" ? this._topoGraph?.edges[Number(id)]?.key : null };
     this._origin = { kind, id };
     this.render();
     queueMicrotask(() => this.shadowRoot.querySelector(".inspector")?.focus());
@@ -329,13 +367,24 @@ class MeshCoPConsolePanel extends HTMLElement {
       ...(this.snapshot.sources || []).map((row) => ({ ...row, _kind: "source" })),
       ...(this.snapshot.thread?.routers || []).map((row) => ({ ...row, _kind: "router" })),
       ...(this.snapshot.thread?.children || []).map((row) => ({ ...row, _kind: "child" })),
+      ...(this.snapshot.thread?.stale_devices || []).map((row) => ({ ...row, _kind: "last known" })),
       ...(this.snapshot.matter?.nodes || []).map((row) => ({ ...row, _kind: "matter" })),
     ];
     if (this.selected.kind === "edge") {
-      const e = this._topoGraph?.edges[Number(this.selected.id)];
-      if (e) return {id: this.selected.id, _kind: "edge", label: e.from.label + " → " + e.to.label,
+      const edges = this.graphModel().edges;
+      const e = edges.find((item) => item.key === this.selected.edgeKey);
+      if (!e) return null;
+      const reverse = edges.find((item) => item.from.id === e.to.id && item.to.id === e.from.id && item.source === e.source);
+      const record = {id: e.key, _kind: "edge", label: e.from.label + " → " + e.to.label,
         direction: e.from.id + " → " + e.to.id, metrics: e.label, source: e.source,
-        observed_at: e.observed_at, status: e.type};
+        observed_at: e.observed_at, status: e.type, time_basis: e.basis};
+      if (e.type !== "inferred" && e.type !== "bridge") {
+        record.reverse_direction = e.to.id + " → " + e.from.id;
+        record.reverse_metrics = reverse?.label || "Direction metrics unknown";
+        record.reverse_status = reverse?.type || "unknown";
+        record.reverse_timestamp = reverse?.observed_at;
+      }
+      return record;
     }
     return all.find((row) => row.id === this.selected.id) || null;
   }
@@ -359,7 +408,7 @@ class MeshCoPConsolePanel extends HTMLElement {
           <div>
             <p class="eyebrow">${fixtureMode ? "SYNTHETIC DEMO MODE" : "LIVE READ-ONLY MODE"} · CUSTOM UI</p>
             <h1>MeshCoP Console</h1>
-            <p class="subtitle">${esc(network.name)} · Partition ${esc(display(network.partition_id))} · Channel ${esc(display(network.channel))}</p>
+            <p class="subtitle">${esc(display(network.name))} · Partition ${esc(display(network.partition_id))} · Channel ${esc(display(network.channel))}</p>
           </div>
           <div class="actions">
             <button id="refresh" class="secondary" title="${fixtureMode ? "Advance to the next sanitized fixture snapshot" : "Reload admitted cached and local-read evidence"}">${fixtureMode ? "Refresh fixture" : "Refresh evidence"}</button>
@@ -367,6 +416,7 @@ class MeshCoPConsolePanel extends HTMLElement {
           </div>
         </header>
         <div id="live-status" class="visually-hidden" role="status" aria-live="polite">${esc(this._statusMessage)}</div>
+        ${this._syncError ? '<div class="error" role="alert">Refresh failed. Showing last known evidence.</div>' : ""}
         ${this._exportError ? `<div class="export-error" role="alert">${esc(this._exportError)}</div>` : ""}
         <nav class="tabs" aria-label="Workbench views">
           ${this.tabButton("inventory", "Inventory")}
@@ -407,14 +457,14 @@ class MeshCoPConsolePanel extends HTMLElement {
     const children = this.snapshot.thread?.children || [];
     const matter = this.snapshot.matter?.nodes || [];
     const correlations = this.snapshot.correlations || [];
-    const warnings = [...routers, ...children].filter((r) => ["stale", "partial", "offline", "last_known"].includes(r.status)).length;
+    const warnings = [...routers, ...children, ...(this.snapshot.thread?.stale_devices || [])].filter((r) => ["stale", "partial", "offline", "last_known"].includes(r.status)).length;
     const unavailable = matter.filter((r) => r.available === false).length;
     return `
       <section class="cards" aria-label="Snapshot summary">
         ${this.card("Routers", routers.length, this.snapshot.fixture_mode ? "Synthetic demo records" : "Reported records")}
         ${this.card("Children", children.length, `${children.filter((r) => r.sleepy === true).length} confirmed sleepy`)}
-        ${this.card("Matter endpoints", matter.length, `${unavailable} unavailable`)}
-        ${this.card("Verified joins", correlations.filter((r) => r.status === "matched").length, `${warnings} stale/partial Thread rows`)}
+        ${this.card("Matter endpoints", matter.length, matter.length ? `${unavailable} unavailable · ${matter.filter((r) => r.available == null).length} unknown` : "No Thread endpoints reported")}
+        ${this.card("Verified joins", correlations.filter((r) => r.status === "matched").length, `${warnings} stale, offline or partial Thread rows`)}
       </section>
       ${this.sourceStrip()}
       ${this.stalePanel()}
@@ -429,7 +479,7 @@ class MeshCoPConsolePanel extends HTMLElement {
   }
 
   sourceStrip() {
-    return `<section class="sources" aria-label="Evidence sources">${this.rows("sources").map((source) => `<button class="source" data-kind="source" data-id="${esc(source.id)}"><span class="state ${esc(source.status)}" aria-hidden="true"></span><span><strong>${esc(source.provider)}</strong><small>${esc(statusLabel(source.status))} · ${esc(source.source_method || "method unknown")} · ${esc(source.effect_class || "effect unknown")}</small><small>${esc(source.observed_at)}</small></span></button>`).join("")}</section>`;
+    return `<section class="sources" aria-label="Evidence sources">${this.rows("sources").map((source) => `<button class="source" data-kind="source" data-id="${esc(source.id)}"><span class="state ${esc(source.status)}" aria-hidden="true"></span><span><strong>${esc(source.provider)}</strong><small>${esc(statusLabel(source.status))} · ${esc(source.source_method || "method unknown")} · ${esc(source.effect_class || "effect unknown")}</small><small>${esc(display(source.observed_at))}</small></span></button>`).join("")}</section>`;
   }
 
   header(table, key, label) {
@@ -440,12 +490,12 @@ class MeshCoPConsolePanel extends HTMLElement {
 
   routerTable() {
     const rows = this.rows("routers");
-    return `<div class="tablewrap"><table><thead><tr>${this.header("routers", "router_id", "Router ID")}<th>RLOC16</th>${this.header("routers", "role", "Role")}<th>Next hop</th><th>Path cost</th><th>LQI in / out</th><th>RSSI mean / last</th><th>Margin</th><th>Age</th><th>Source time</th></tr></thead><tbody>${rows.map((r) => `<tr tabindex="0" data-kind="router" data-id="${esc(r.id)}"><td>${esc(display(r.router_id))}</td><td><code>${esc(display(r.rloc16))}</code></td><td>${this.badge(r.role)}</td><td>${esc(display(r.next_hop))}</td><td>${esc(display(r.path_cost))}</td><td>${esc(display(r.link_quality_in))} / ${esc(display(r.link_quality_out))}</td><td>${esc(display(r.rssi_mean, " dBm"))} / ${esc(display(r.rssi_last, " dBm"))}</td><td>${esc(display(r.link_margin, " dB"))}</td><td>${esc(display(r.age, " s"))}</td><td>${esc(r.observed_at)}</td></tr>`).join("") || this.emptyRow(10)}</tbody></table></div>`;
+    return `<div class="tablewrap"><table><thead><tr>${this.header("routers", "router_id", "Router ID")}<th>RLOC16</th>${this.header("routers", "role", "Role")}<th>Next hop</th><th>Path cost</th><th>LQI in / out</th><th>RSSI mean / last</th><th>Margin</th><th>Age</th><th>Source time</th></tr></thead><tbody>${rows.map((r) => `<tr tabindex="0" data-kind="router" data-id="${esc(r.id)}"><td>${esc(display(r.router_id ?? r.id))}</td><td><code>${esc(display(r.rloc16))}</code></td><td>${this.badge(r.role)}</td><td>${esc(display(r.next_hop))}</td><td>${esc(display(r.path_cost))}</td><td>${esc(display(r.link_quality_in))} / ${esc(display(r.link_quality_out))}</td><td>${esc(display(r.rssi_mean, " dBm"))} / ${esc(display(r.rssi_last, " dBm"))}</td><td>${esc(display(r.link_margin, " dB"))}</td><td>${esc(display(r.age, " s"))}</td><td>${esc(display(r.observed_at))}</td></tr>`).join("") || this.emptyRow(10)}</tbody></table></div>`;
   }
 
   childTable() {
     const rows = this.rows("children");
-    return `<div class="tablewrap"><table><thead><tr>${this.header("children", "child_id", "Child ID")}<th>RLOC16</th><th>Parent</th><th>Mode</th><th>Sleepy</th><th>Timeout / poll</th><th>LQI</th><th>RSSI mean / last</th><th>Margin</th><th>Age</th><th>State</th></tr></thead><tbody>${rows.map((r) => `<tr tabindex="0" data-kind="child" data-id="${esc(r.id)}"><td>${esc(display(r.child_id))}</td><td><code>${esc(display(r.rloc16))}</code></td><td>${esc(display(r.parent_id))}</td><td>${esc(display(r.mode))}</td><td>${r.sleepy === true ? "Yes" : r.sleepy === false ? "No" : "Unknown"}</td><td>${esc(display(r.timeout, " s"))} / ${esc(display(r.poll_period, " ms"))}</td><td>${esc(display(r.link_quality_in))}</td><td>${esc(display(r.rssi_mean, " dBm"))} / ${esc(display(r.rssi_last, " dBm"))}</td><td>${esc(display(r.link_margin, " dB"))}</td><td>${esc(display(r.age, " s"))}</td><td>${this.badge(r.status)}</td></tr>`).join("") || this.emptyRow(11)}</tbody></table></div>`;
+    return `<div class="tablewrap"><table><thead><tr>${this.header("children", "child_id", "Child ID")}<th>RLOC16</th><th>Parent</th><th>Mode</th><th>Sleepy</th><th>Timeout / poll</th><th>LQI</th><th>RSSI mean / last</th><th>Margin</th><th>Age</th><th>State</th></tr></thead><tbody>${rows.map((r) => `<tr tabindex="0" data-kind="child" data-id="${esc(r.id)}"><td>${esc(display(r.child_id ?? r.id))}</td><td><code>${esc(display(r.rloc16))}</code></td><td>${esc(display(r.parent_id))}</td><td>${esc(display(r.mode))}</td><td>${r.sleepy === true ? "Yes" : r.sleepy === false ? "No" : "Unknown"}</td><td>${esc(display(r.timeout, " s"))} / ${esc(display(r.poll_period, " ms"))}</td><td>${esc(display(r.link_quality_in))}</td><td>${esc(display(r.rssi_mean, " dBm"))} / ${esc(display(r.rssi_last, " dBm"))}</td><td>${esc(display(r.link_margin, " dB"))}</td><td>${esc(display(r.age, " s"))}</td><td>${this.badge(r.status)}</td></tr>`).join("") || this.emptyRow(11)}</tbody></table></div>`;
   }
 
   matterTable() {
@@ -478,11 +528,11 @@ class MeshCoPConsolePanel extends HTMLElement {
       <div class="topo-tools">
         <label class="topo-search"><span class="visually-hidden">Find a node</span><input id="topo-search" type="search" placeholder="Find node…" value="${esc(this.topo.search)}"></label>
         <button id="topo-pause" aria-pressed="${paused}" data-paused="${paused}">${paused ? "Resume layout" : "Pause layout"}</button>
-        <div class="zoom" aria-label="Map zoom"><button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-level">${Math.round(t.k * 100)}%</output><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-reset">Reset</button></div>
+        <div class="zoom" aria-label="Map zoom"><button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-level">${Math.round(t.k * 100)}%</output><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-reset">Refit</button></div>
       </div></div>
-      <div class="legend"><span><i class="line strong"></i>Observed good</span><span><i class="line weak"></i>Observed weak</span><span><i class="line inferred"></i>Cross-layer association</span><span><i class="nodekey router"></i>Router</span><span><i class="nodekey child"></i>Child</span><span><i class="nodekey matter"></i>Matter endpoint</span><span>Drag nodes · drag background to pan · scroll to zoom · hover a node for its links</span></div>
+      <div class="legend"><span><i class="line strong"></i>Observed good</span><span><i class="line weak"></i>Observed weak</span><span><i class="line unknown"></i>Unknown quality</span><span><i class="line inferred"></i>Cross-layer association</span><span><i class="nodekey router"></i>Router</span><span><i class="nodekey child"></i>Child</span><span><i class="nodekey matter"></i>Matter endpoint</span><span>Drag nodes · drag background to pan · scroll to zoom · hover a node for its links</span></div>
       <div class="mapwrap">
-        <svg id="topology-map" viewBox="0 0 1120 650" role="img" aria-labelledby="map-title map-desc" data-paused="${paused}">
+        <svg id="topology-map" viewBox="0 0 1120 650" role="group" aria-labelledby="map-title map-desc" data-paused="${paused}">
           <title id="map-title">Thread and Matter evidence topology</title>
           <desc id="map-desc">Interactive physics map. Drag nodes, pan and zoom. Every node and relationship is also available in the synchronized tables.</desc>
           <defs><filter id="glow"><feGaussianBlur stdDeviation="5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
@@ -511,31 +561,33 @@ class MeshCoPConsolePanel extends HTMLElement {
       nodes.push(node); byId.set(row.id, node);
       return node;
     };
-    routers.forEach((row) => addNode(row, "router", row.name || `${row.role} · R${display(row.router_id)}`));
-    children.forEach((row) => addNode(row, "child", row.name || `Child ${row.child_id}${row.sleepy ? " · sleepy" : ""}`));
-    (this.snapshot.thread?.stale_devices || []).forEach((row) => addNode(row, "router", row.name || row.id));
+    routers.forEach((row) => addNode(row, "router", row.name || `${row.role || "Unknown"} · ${row.router_id == null ? row.id : "R" + row.router_id}`));
+    children.forEach((row) => addNode(row, "child", row.name || `Child ${row.child_id ?? row.id}${row.sleepy ? " · sleepy" : ""}`));
+    (this.snapshot.thread?.stale_devices || []).forEach((row) => addNode(row, row.sleepy != null || row.child_id != null ? "child" : "router", row.name || row.id));
     matter.filter((row) => row.transport === "thread").forEach((row) => addNode(row, "matter", `${row.ha_name} · EP${row.endpoint}`));
     const linkLabel = (parts) => parts.filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
     const edges = [];
     const seenPairs = new Set();
-    const pushEdge = (from, to, type, label, source, observed_at) => {
+    const pushEdge = (from, to, type, label, source, observed_at, basis = "Provider observation") => {
       if (!from || !to || from === to) return;
-      const key = `${from.id}|${to.id}|${type}`;
+      if (!["strong", "medium", "weak", "none", "bridge", "inferred"].includes(type)) type = "unknown";
+      const key = JSON.stringify([from.id, to.id, source]);
       if (seenPairs.has(key)) return;
       seenPairs.add(key);
-      edges.push({ from, to, type, label, source, observed_at });
+      edges.push({ from, to, type, label, source, observed_at, basis, key });
     };
     links.forEach((link) => {
       const from = byId.get(link.from_id);
       const to = byId.get(link.to_id);
       const weak = (link.lqi !== null && link.lqi !== undefined && link.lqi <= 1) || (link.rssi_last !== null && link.rssi_last !== undefined && link.rssi_last <= -85);
-      pushEdge(from, to, weak ? "weak" : (link.strength || "unknown"), linkLabel([
+      pushEdge(from, to, link.strength || (weak ? "weak" : "unknown"), linkLabel([
         link.rssi_last !== null && link.rssi_last !== undefined ? `RSSI ${link.rssi_last} dBm` : (link.rssi_mean !== null && link.rssi_mean !== undefined ? `RSSI ${link.rssi_mean} dBm` : null),
         link.lqi !== null && link.lqi !== undefined ? `LQI ${link.lqi}` : (link.lqi_in !== null && link.lqi_in !== undefined ? `LQI in ${link.lqi_in}` : null),
         link.lqi_out !== null && link.lqi_out !== undefined ? `out ${link.lqi_out}` : null,
         link.link_margin !== null && link.link_margin !== undefined ? `margin ${link.link_margin} dB` : null,
         link.path_cost !== null && link.path_cost !== undefined ? `cost ${link.path_cost}` : null,
-      ]) || "Direction metrics unknown", link.source_id, link.observed_at);
+      ]) || "Direction metrics unknown", link.source_id, link.observed_at,
+      link.timestamp_kind === "graph_assembled" ? "Graph assembled · measurement time unknown" : link.timestamp_kind === "cache_read" ? "Cache read · measurement time unknown" : "Provider observation");
     });
     children.forEach((row) => {
       const child = byId.get(row.id);
@@ -543,7 +595,7 @@ class MeshCoPConsolePanel extends HTMLElement {
       pushEdge(parent, child, row.link_quality_in == null ? "unknown" : row.link_quality_in <= 1 ? "weak" : "strong", linkLabel([`LQI ${display(row.link_quality_in)}`, row.rssi_last !== null && row.rssi_last !== undefined ? `${row.rssi_last} dBm` : null]), row.source_id, row.observed_at);
     });
     routes.forEach((row) => {
-      pushEdge(byId.get(row.from_id), byId.get(row.to_id), row.link_quality_in <= 1 ? "weak" : "strong", `LQI ${display(row.link_quality_in)}`, row.source_id, row.observed_at);
+      pushEdge(byId.get(row.from_id), byId.get(row.to_id), row.link_quality_in == null ? "unknown" : row.link_quality_in <= 1 ? "weak" : "strong", `LQI ${display(row.link_quality_in)}`, row.source_id, row.observed_at);
     });
     correlations.filter((row) => row.status === "matched").forEach((row) => {
       pushEdge(byId.get(row.thread_id), byId.get(row.matter_id), "inferred", "Scoped identity match", "cross-layer", this.snapshot.observed_at);
@@ -559,7 +611,7 @@ class MeshCoPConsolePanel extends HTMLElement {
     const center = { x: 560, y: 300 };
     const known = new Set(graph.nodes.map((node) => node.id));
     for (const id of [...this.topo.positions.keys()]) {
-      if (!known.has(id)) { this.topo.positions.delete(id); this.topo.velocities.delete(id); }
+      if (!known.has(id) && (!this.topo.paused || this.topo.positions.size > 2048)) { this.topo.positions.delete(id); this.topo.velocities.delete(id); }
     }
     graph.nodes.forEach((node, index) => {
       if (!this.topo.positions.has(node.id)) {
@@ -596,6 +648,7 @@ class MeshCoPConsolePanel extends HTMLElement {
   _topoTick() {
     const graph = this._topoGraph;
     if (!graph) return;
+    const edgeElements = this.shadowRoot.querySelectorAll(".edge");
     const positions = this.topo.positions;
     const velocities = this.topo.velocities;
     const nodes = graph.nodes;
@@ -658,7 +711,7 @@ class MeshCoPConsolePanel extends HTMLElement {
       if (element) element.setAttribute("transform", `translate(${position.x} ${position.y})`);
     });
     graph.edges.forEach((edge, index) => {
-      const element = this.shadowRoot.querySelectorAll(".edge")[index];
+      const element = edgeElements[index];
       if (!element) return;
       const line = element.querySelector("line");
       const labelGroup = element.querySelector(".edge-label");
@@ -677,6 +730,17 @@ class MeshCoPConsolePanel extends HTMLElement {
     const ctm = viewport.getScreenCTM();
     if (!ctm) return null;
     return point.matrixTransform(ctm.inverse());
+  }
+
+  _topoRefit() {
+    const nodes = this._topoGraph?.nodes || [];
+    if (!nodes.length) return;
+    const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y);
+    const left = Math.min(...xs), right = Math.max(...xs);
+    const top = Math.min(...ys), bottom = Math.max(...ys);
+    const k = Math.min(2, 1120 / (right - left + 240), 650 / (bottom - top + 160));
+    this.topo.transform = {x: 560 - (left + right) * k / 2, y: 315 - (top + bottom) * k / 2, k};
+    this._topoApplyTransform();
   }
 
   _topoApplyTransform() {
@@ -724,8 +788,10 @@ class MeshCoPConsolePanel extends HTMLElement {
         const position = this.topo.positions.get(id);
         if (!position) return;
         this.topo.drag = { id, dx: position.x - point.x, dy: position.y - point.y, moved: false, sx: point.x, sy: point.y };
+        this.topo.suppressClickId = null;
+        nodeElement.setPointerCapture?.(event.pointerId);
+      } else if (!event.target.closest?.(".edge")) {
         svg.setPointerCapture?.(event.pointerId);
-      } else {
         this.topo.pan = { sx: event.clientX, sy: event.clientY, tx: this.topo.transform.x, ty: this.topo.transform.y, moved: false };
       }
     });
@@ -805,13 +871,13 @@ class MeshCoPConsolePanel extends HTMLElement {
   }
 
   topologyAlternative(graph) {
-    return `<div class="tablewrap"><table><thead><tr><th>From</th><th>To</th><th>Evidence type</th><th>Metric</th><th>Source</th><th>Observed</th></tr></thead><tbody>${graph.edges.map((edge, index) => `<tr tabindex="0" data-kind="edge" data-id="${index}"><td>${esc(edge.from.label)}</td><td>${esc(edge.to.label)}</td><td>${esc(edge.type)}</td><td>${esc(edge.label)}</td><td>${esc(edge.source)}</td><td>${esc(edge.observed_at)}</td></tr>`).join("") || this.emptyRow(6)}</tbody></table></div>`;
+    return `<div class="tablewrap"><table><thead><tr><th>From</th><th>To</th><th>Evidence type</th><th>Metric</th><th>Source</th><th>Observed</th></tr></thead><tbody>${graph.edges.map((edge, index) => `<tr tabindex="0" data-kind="edge" data-id="${index}"><td>${esc(edge.from.label)}</td><td>${esc(edge.to.label)}</td><td>${esc(edge.type)}</td><td>${esc(edge.label)}</td><td>${esc(edge.source)}</td><td>${esc(display(edge.observed_at))}</td></tr>`).join("") || this.emptyRow(6)}</tbody></table></div>`;
   }
 
   stalePanel() {
     const stale = this.snapshot.thread?.stale_devices || [];
     if (!stale.length) return "";
-    return `<section class="panel"><div class="panelhead"><div><p class="eyebrow">STALE / OFFLINE</p><h2>Not currently reporting</h2></div><span>${stale.length} device${stale.length === 1 ? "" : "s"} kept from earlier evidence — never silently dropped</span></div><div class="tablewrap"><table><thead><tr><th>Device</th><th>Role</th><th>State</th><th>Last seen</th><th>Age</th><th>Sources</th></tr></thead><tbody>${stale.map((r) => `<tr tabindex="0" data-kind="${r.child_id !== null && r.child_id !== undefined ? "child" : "router"}" data-id="${esc(r.id)}"><td>${esc(r.name || r.id)}</td><td>${this.badge(r.role || "unknown")}</td><td>${this.badge(r.status)}</td><td>${esc(display(r.last_seen_at || r.observed_at))}</td><td>${esc(display(r.age_seconds, " s"))}</td><td>${esc((r.sources || []).join(", "))}</td></tr>`).join("")}</tbody></table></div></section>`;
+    return `<section class="panel"><div class="panelhead"><div><p class="eyebrow">STALE / OFFLINE</p><h2>Not currently reporting</h2></div><span>${stale.length} device${stale.length === 1 ? "" : "s"} with offline or older evidence</span></div><div class="tablewrap"><table><thead><tr><th>Device</th><th>Role</th><th>State</th><th>Last seen</th><th>Age</th><th>Sources</th></tr></thead><tbody>${stale.map((r) => `<tr tabindex="0" data-kind="${r.child_id !== null && r.child_id !== undefined ? "child" : "router"}" data-id="${esc(r.id)}"><td>${esc(r.name || r.id)}</td><td>${this.badge(r.role || "unknown")}</td><td>${this.badge(r.status)}</td><td>${esc(display(r.last_seen_at || r.observed_at))}</td><td>${esc(display(r.age_seconds, " s"))}</td><td>${esc((r.sources || []).join(", "))}</td></tr>`).join("")}</tbody></table></div></section>`;
   }
 
   adminView() {
@@ -855,10 +921,10 @@ class MeshCoPConsolePanel extends HTMLElement {
     const fields = Object.entries(record).filter(([key]) => !["_kind", "clusters", "attribute_errors"].includes(key));
     let next = "Compare this observation with the prior snapshot and verify the reporting source is current.";
     if (record._kind === "child" && record.sleepy) next = "Check child age against its timeout and poll period before declaring it offline.";
-    if (record._kind === "child" && record.link_quality_in <= 1) next = "Compare the child’s reported inbound quality with its parent’s neighbor evidence; one direction is not the whole link.";
+    if (record._kind === "child" && record.link_quality_in != null && record.link_quality_in <= 1) next = "Compare the child’s reported inbound quality with its parent’s neighbor evidence; one direction is not the whole link.";
     if (record._kind === "matter" && record.available === false) next = record.transport === "thread" ? "Confirm Thread path and border routing before re-interviewing Matter." : `This is Matter over ${record.transport}; inspect controller reachability without blaming Thread.`;
     if (record._kind === "source" && record.status !== "ok") next = "Restore source visibility first. Device rows may be last-known rather than confirmed unhealthy.";
-    return `<aside class="inspector has-record" tabindex="-1"><button id="inspector-close" class="inspector-close" aria-label="Close inspector and return to the selected record">← Back</button><p class="eyebrow">${esc(record._kind.toUpperCase())} INSPECTOR</p><h2>${esc(record.label || record.ha_name || record.id)}</h2><div class="inspector-state">${this.badge(record.status || "unknown")}<span>Observed ${esc(display(record.observed_at))}</span></div><dl>${fields.map(([key, value]) => `<div><dt>${esc(key.replaceAll("_", " "))}</dt><dd>${esc(Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : display(value))}</dd></div>`).join("")}</dl><div class="next-check"><strong>Next useful check</strong><p>${esc(next)}</p></div></aside>`;
+    return `<aside class="inspector has-record" tabindex="-1"><button id="inspector-close" class="inspector-close" aria-label="Close inspector and return to the selected record">← Back</button><p class="eyebrow">${esc(record._kind.toUpperCase())} INSPECTOR</p><h2>${esc(record.label || record.ha_name || record.id)}</h2><div class="inspector-state">${this.badge(record.status || "unknown")}<span>Observed ${esc(display(record.observed_at))}</span></div><dl>${fields.map(([key, value]) => `<div><dt>${esc(key.replaceAll("_", " "))}</dt><dd>${esc(Array.isArray(value) ? value.join(", ") : value && typeof value === "object" ? JSON.stringify(value) : display(value))}</dd></div>`).join("")}</dl><div class="next-check"><strong>Next useful check</strong><p>${esc(next)}</p></div></aside>`;
   }
 
   bindEvents() {
@@ -871,7 +937,7 @@ class MeshCoPConsolePanel extends HTMLElement {
     this.shadowRoot.getElementById("inspector-close")?.addEventListener("click", () => this.closeInspector());
     this.shadowRoot.getElementById("zoom-in")?.addEventListener("click", () => { this.topo.transform.k = Math.min(3, this.topo.transform.k * 1.2); this._topoApplyTransform(); });
     this.shadowRoot.getElementById("zoom-out")?.addEventListener("click", () => { this.topo.transform.k = Math.max(0.3, this.topo.transform.k / 1.2); this._topoApplyTransform(); });
-    this.shadowRoot.getElementById("zoom-reset")?.addEventListener("click", () => { this.topo.transform = { x: 0, y: 0, k: 1 }; this._topoApplyTransform(); });
+    this.shadowRoot.getElementById("zoom-reset")?.addEventListener("click", () => { this._topoRefit(); });
     this.shadowRoot.getElementById("topo-pause")?.addEventListener("click", () => {
       this.topo.paused = !this.topo.paused;
       const button = this.shadowRoot.getElementById("topo-pause");
@@ -992,12 +1058,11 @@ class MeshCoPConsolePanel extends HTMLElement {
       .empty-inspector { color:var(--muted); } .empty-inspector h2 { color:var(--ink); margin-bottom:8px; }
       .topology-panel { min-height:720px; }
       .legend { display:flex; gap:18px; flex-wrap:wrap; padding:10px 16px; color:var(--muted); font-size:.7rem; } .legend span { display:flex; align-items:center; gap:7px; }
-      .line { width:26px; height:3px; background:var(--green); } .line.weak { background:var(--amber); } .line.inferred { background:repeating-linear-gradient(90deg,var(--violet) 0 5px,transparent 5px 9px); }
+      .line { width:26px; height:3px; background:var(--green); } .line.unknown { background:repeating-linear-gradient(90deg,#9cacc2 0 4px,transparent 4px 9px); } .line.weak { background:var(--amber); } .line.inferred { background:repeating-linear-gradient(90deg,var(--violet) 0 5px,transparent 5px 9px); }
       .nodekey { width:13px; height:13px; border-radius:50%; background:var(--blue); } .nodekey.child { background:var(--cyan); } .nodekey.matter { background:var(--violet); border-radius:4px; }
       .mapwrap { overflow:auto; background:radial-gradient(circle at center,#132843 0,#091322 68%); }
       svg { display:block; min-width:0; width:100%; height:auto; aspect-ratio:1120/650; }
-      .zones rect { fill:rgba(14,25,42,.5); stroke:#30405b; stroke-dasharray:5 7; } .zones text { fill:#71829e; font-size:12px; font-weight:800; letter-spacing:1.5px; }
-      .edge line { stroke-width:3; } .edge.strong line { stroke:var(--green); } .edge.weak line { stroke:var(--amber); } .edge.inferred line { stroke:var(--violet); stroke-dasharray:8 8; } .edge.bridge line { stroke:var(--blue); stroke-dasharray:3 6; }
+      .edge line { stroke:#9cacc2; stroke-width:3; } .edge.unknown line { stroke-dasharray:4 6; } .edge.none line { stroke:#ff8095; } .edge.medium line { stroke:var(--blue); } .edge:focus line { stroke-width:7; } .edge.strong line { stroke:var(--green); } .edge.weak line { stroke:var(--amber); } .edge.inferred line { stroke:var(--violet); stroke-dasharray:8 8; } .edge.bridge line { stroke:var(--blue); stroke-dasharray:3 6; }
       .edge rect { fill:#0c1727; stroke:#31435f; } .edge text { fill:#c4d0e1; text-anchor:middle; font-size:10px; }
       .graph-node { cursor:pointer; } .graph-node circle { fill:#182942; stroke-width:3; stroke:var(--blue); } .graph-node.child circle { stroke:var(--cyan); } .graph-node.matter circle { stroke:var(--violet); } .graph-node.offline circle { stroke:var(--red); } .graph-node.selected circle { stroke:#fff; stroke-width:5; filter:url(#glow); }
       .graph-node .icon { fill:#fff; text-anchor:middle; font-size:19px; font-weight:900; } .graph-node .label { fill:#f3f6fb; text-anchor:middle; font-size:11px; font-weight:700; } .graph-node .metric { fill:#93a5bf; text-anchor:middle; font-size:9px; }

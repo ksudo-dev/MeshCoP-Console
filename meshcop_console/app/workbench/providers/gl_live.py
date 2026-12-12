@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ..dataset import dataset_public_view, decode_dataset_tlvs
-from ..models import norm_ext, optional_int, utc_now
+from ..dataset import decode_dataset_tlvs
+from ..models import ext_hex, norm_ext, optional_int, utc_now
 from .gl_s200 import normalize_gl_snapshot
 from .transport import TransportFailure, failure_fragment, http_json
 
@@ -110,7 +110,7 @@ class GlRpcClient:
 def dataset_from_status(status: Any) -> dict[str, Any] | None:
     """Extract the full dataset (credentials included) from get_status.
 
-    Admin-channel only. The snapshot path uses :func:`dataset_public_view`.
+    Admin-channel only. Polling ignores embedded dataset fields.
     """
     if not isinstance(status, dict):
         return None
@@ -164,14 +164,13 @@ def translate_gl_rpc(results: dict[str, Any], observed_at: str) -> dict[str, Any
     network_raw = status.get("Network") or {}
     rcp = status.get("RCP") or {}
     leader = (results.get("get_leader_data") or {}).get("LeaderData") or network_raw.get("LeaderData") or {}
-    dataset_public = dataset_public_view(decode_dataset_tlvs(network_raw.get("ActiveDataset")))
-    ext_pan = network_raw.get("ExtPanId") or dataset_public.get("ext_pan_id")
+    ext_pan = ext_hex(network_raw.get("ExtPanId"))
     network = {
         "id": f"net-{ext_pan}" if ext_pan else "unknown",
-        "name": network_raw.get("NetworkName") or dataset_public.get("network_name") or "unknown",
+        "name": network_raw.get("NetworkName") or "unknown",
         "partition_id": leader.get("PartitionId"),
-        "channel": network_raw.get("Channel") or dataset_public.get("channel"),
-        "pan_id": network_raw.get("PanId") or dataset_public.get("pan_id"),
+        "channel": network_raw.get("Channel"),
+        "pan_id": network_raw.get("PanId"),
         "ext_pan_id": ext_pan,
         "role": _STATE_ROLES.get(rcp.get("State"), "unknown"),
         "leader_router_id": leader.get("LeaderRouterId"),
@@ -215,8 +214,8 @@ def translate_gl_rpc(results: dict[str, Any], observed_at: str) -> dict[str, Any
             if other:
                 links.append(
                     {
-                        "from_ext": ext,
-                        "to_ext": other,
+                        "from_ext": other,
+                        "to_ext": ext,
                         "rssi_mean": neighbor.get("AvgRssi"),
                         "rssi_last": neighbor.get("LastRssi"),
                         "link_margin": neighbor.get("LinkMargin"),
@@ -244,7 +243,7 @@ def translate_gl_rpc(results: dict[str, Any], observed_at: str) -> dict[str, Any
                     "child_id": (child_number & 0x3FF) if child_number is not None else len(children) + 1,
                     "rloc16": child_rloc,
                     "ext_address": child_ext,
-                    "parent_router_id": router_id if router_id is not None else ((child_number >> 10) if child_number is not None else None),
+                    "parent_router_id": router_id,
                     "mode": child.get("DeviceType") or "unknown",
                     "age": child.get("Age"),
                     "link_quality_in": None,
@@ -265,8 +264,8 @@ def translate_gl_rpc(results: dict[str, Any], observed_at: str) -> dict[str, Any
         if other:
             links.append(
                 {
-                    "from_ext": self_ext,
-                    "to_ext": other,
+                    "from_ext": other,
+                    "to_ext": self_ext,
                     "rssi_mean": neighbor.get("AvgRssi"),
                     "rssi_last": neighbor.get("LastRssi"),
                     "link_quality_in": neighbor.get("LinkQualityIn"),
@@ -324,6 +323,8 @@ def fetch_gl_fragment(client: GlRpcClient, *, source_id: str = SOURCE_ID) -> dic
     fragment = normalize_gl_snapshot(
         translated["payload"], source_id=source_id, stale_after_seconds=300
     )
+    if fragment.get("network", {}).get("id") == "unknown":
+        fragment["network"]["id"] = None
     # Carry link/device evidence alongside the allowlisted normalized rows.
     fragment["links"] = translated["links"]
     devices = translated["devices"]

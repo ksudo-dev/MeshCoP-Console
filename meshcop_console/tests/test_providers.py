@@ -328,7 +328,7 @@ class MatterLiveTest(unittest.TestCase):
                     "0/53/1": 5,
                     "0/53/2": "Synthetic Net",
                     "0/53/4": 0x1122334455667788,
-                    "0/53/63": 0x02AA000000000001,
+                    "0/51/0": [{"4": "AqoAAAAAAAE=", "7": 4}],
                     "0/53/64": 0x0400,
                     "0/53/7": [
                         {
@@ -358,7 +358,7 @@ class MatterLiveTest(unittest.TestCase):
         self.assertEqual(1, outcome["links"][0]["path_cost"])
         matter_node = outcome["matter"]["nodes"][0]
         self.assertEqual("02:aa:00:00:00:00:00:01", matter_node["thread_ext_address"])
-        self.assertEqual("matched", "matched")  # correlation is exercised elsewhere
+        self.assertEqual("net-1122334455667788", matter_node["thread_network_id"])
 
     def test_border_router_result_aliases(self) -> None:
         routers, entries = normalize_border_routers_result(
